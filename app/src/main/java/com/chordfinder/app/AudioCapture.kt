@@ -6,17 +6,14 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 
 /**
- * Reads the microphone and calls [onFrame] (on the capture thread) with a chroma
- * vector and the input level roughly ten times per second.
+ * Reads the microphone on a background thread. Every [HOP] samples (about 46 ms) it calls
+ * [onWindow] on that thread with the latest [SIZE] samples. The array is reused, so the
+ * callback must finish with it before returning.
  */
 class AudioCapture(
-    private val onFrame: (Frame) -> Unit,
+    private val onWindow: (FloatArray) -> Unit,
     private val onError: (String) -> Unit
 ) {
-    private val sampleRate = 44100
-    private val size = 8192
-    private val hop = 4096
-
     @Volatile
     private var running = false
     private var thread: Thread? = null
@@ -29,7 +26,7 @@ class AudioCapture(
         running = true
         thread = Thread({
             val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             )
             if (minBuf <= 0) {
                 running = false
@@ -38,9 +35,9 @@ class AudioCapture(
             }
             val recorder = try {
                 AudioRecord(
-                    MediaRecorder.AudioSource.MIC, sampleRate,
+                    MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minBuf, size * 2)
+                    maxOf(minBuf, SIZE * 2)
                 )
             } catch (e: Exception) {
                 running = false
@@ -54,25 +51,24 @@ class AudioCapture(
                 return@Thread
             }
 
-            val extractor = ChromaExtractor(sampleRate, size)
-            val window = FloatArray(size)
-            val buf = ShortArray(hop)
+            val window = FloatArray(SIZE)
+            val buf = ShortArray(HOP)
             var filled = 0
             recorder.startRecording()
             try {
                 while (running) {
                     var read = 0
-                    while (read < hop && running) {
-                        val n = recorder.read(buf, read, hop - read)
+                    while (read < HOP && running) {
+                        val n = recorder.read(buf, read, HOP - read)
                         if (n <= 0) break
                         read += n
                     }
-                    if (read < hop) { Thread.sleep(20); continue }
-                    System.arraycopy(window, hop, window, 0, size - hop)
-                    for (i in 0 until hop) window[size - hop + i] = buf[i] / 32768f
-                    filled = minOf(size, filled + hop)
-                    if (filled < size) continue
-                    onFrame(extractor.process(window))
+                    if (read < HOP) { Thread.sleep(20); continue }
+                    System.arraycopy(window, HOP, window, 0, SIZE - HOP)
+                    for (i in 0 until HOP) window[SIZE - HOP + i] = buf[i] / 32768f
+                    filled = minOf(SIZE, filled + HOP)
+                    if (filled < SIZE) continue
+                    onWindow(window)
                 }
             } finally {
                 try { recorder.stop() } catch (_: Exception) {}
@@ -86,5 +82,11 @@ class AudioCapture(
         running = false
         thread?.join(500)
         thread = null
+    }
+
+    companion object {
+        const val SAMPLE_RATE = 44100
+        const val SIZE = 8192
+        const val HOP = 2048
     }
 }

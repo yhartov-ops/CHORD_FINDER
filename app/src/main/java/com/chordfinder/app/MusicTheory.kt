@@ -302,7 +302,7 @@ object ChordDetector {
         for (iv in chord.quality.intervals) dot += chroma[(chord.root + iv) % 12]
         var s = dot / (norm * sqrt(chord.quality.intervals.size.toDouble())) * chord.quality.bias
         if (chord in diatonic) s *= keyPrior
-        if (bassPc == chord.root) s *= 1.06
+        if (bassPc == chord.root) s *= 1.12
         return s
     }
 
@@ -329,6 +329,8 @@ object ChordDetector {
 
     private fun diatonicSet(key: Key?) = key?.diatonic()?.flatMap { listOf(it.second, it.third) }?.toSet() ?: emptySet()
 
+    fun bassPcOf(bass: DoubleArray?): Int = bassPc(bass)
+
     private fun bassPc(bass: DoubleArray?): Int {
         if (bass == null) return -1
         var bi = -1
@@ -336,7 +338,7 @@ object ChordDetector {
         for (i in 0 until 12) if (bass[i] > bv) { bv = bass[i]; bi = i }
         // Only trust a clearly dominant bass note
         val total = bass.sum()
-        return if (total > 0 && bv / total > 0.35) bi else -1
+        return if (total > 0 && bv / total > 0.30) bi else -1
     }
 }
 

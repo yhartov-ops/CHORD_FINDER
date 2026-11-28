@@ -30,9 +30,25 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
 
-    private val tracker = HarmonyTracker()
+    private val tracker = HarmonyTracker(AudioCapture.HOP.toDouble() / AudioCapture.SAMPLE_RATE)
     private lateinit var capture: AudioCapture
     private val player = Player()
+
+    // Analysis objects used on the capture thread
+    private val extractor = ChromaExtractor(AudioCapture.SAMPLE_RATE, AudioCapture.SIZE)
+    private val pitchDetector = PitchDetector(AudioCapture.SAMPLE_RATE, TUNER_SIZE)
+    private val tunerBuf = FloatArray(TUNER_SIZE)
+    private val tunerState = TunerState()
+
+    @Volatile private var tunerMode = false
+    /** The user pressed "start listening" on the chords page. */
+    private var analyzerListening = false
+
+    private lateinit var analyzerPage: LinearLayout
+    private lateinit var tunerPage: TunerPage
+    private lateinit var tabAnalyzer: Button
+    private lateinit var tabTuner: Button
+    private var chipsLive: Chord? = null
 
     /** Chord the user picked (from the list or the search box); null = follow the live chord. */
     private var selectedChord: Chord? = null
@@ -81,17 +97,11 @@ class MainActivity : Activity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         volumeControlStream = AudioManager.STREAM_MUSIC
         capture = AudioCapture(
-            onFrame = { frame ->
-                // Don't analyse our own playback
-                if (!player.isPlaying()) runOnUiThread {
-                    tracker.add(frame)
-                    chromaView.update(frame.chroma, frame.levelDb)
-                    refresh()
-                }
-            },
+            onWindow = { w -> onAudio(w) },
             onError = { msg ->
                 runOnUiThread {
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    analyzerListening = false
                     updateListenButton()
                 }
             }
@@ -103,8 +113,61 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         player.stop()
-        if (capture.isRunning) {
-            capture.stop()
+        if (capture.isRunning) capture.stop()
+        analyzerListening = false
+        updateListenButton()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (tunerMode && hasMic()) capture.start()
+    }
+
+    /** Runs on the capture thread. */
+    private fun onAudio(w: FloatArray) {
+        if (player.isPlaying()) return
+        if (tunerMode) {
+            System.arraycopy(w, w.size - TUNER_SIZE, tunerBuf, 0, TUNER_SIZE)
+            val inst = tunerPage.instrument
+            val r = pitchDetector.detect(tunerBuf, inst.minHz, inst.maxHz)
+            val now = System.currentTimeMillis()
+            runOnUiThread {
+                tunerState.add(r, now, pitchDetector.a4)
+                tunerPage.show(tunerState.reading, tunerState.nearestString(tunerPage.instrument))
+            }
+        } else if (analyzerListening) {
+            val frame = extractor.process(w)
+            runOnUiThread {
+                tracker.add(frame)
+                chromaView.update(frame.chroma, frame.levelDb)
+                refresh()
+            }
+        }
+    }
+
+    private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun setMode(tuner: Boolean) {
+        tunerMode = tuner
+        tabAnalyzer.background = pill(if (!tuner) Palette.AMBER else Palette.SURFACE_2)
+        tabAnalyzer.setTextColor(if (!tuner) Palette.BG else Palette.TEXT)
+        tabTuner.background = pill(if (tuner) Palette.AMBER else Palette.SURFACE_2)
+        tabTuner.setTextColor(if (tuner) Palette.BG else Palette.TEXT)
+        analyzerPage.visibility = if (tuner) View.GONE else View.VISIBLE
+        tunerPage.view.visibility = if (tuner) View.VISIBLE else View.GONE
+        if (tuner) {
+            player.stop()
+            if (!hasMic()) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_TUNER)
+                return
+            }
+            capture.start()
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            if (!analyzerListening) {
+                capture.stop()
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
             updateListenButton()
         }
     }
@@ -112,13 +175,15 @@ class MainActivity : Activity() {
     // ---------- Listening ----------
 
     private fun toggleListening() {
-        if (capture.isRunning) {
+        if (analyzerListening) {
+            analyzerListening = false
             capture.stop()
         } else {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            if (!hasMic()) {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
                 return
             }
+            analyzerListening = true
             capture.start()
         }
         updateListenButton()
@@ -126,22 +191,24 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQ_MIC) return
-        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            capture.start()
-            updateListenButton()
-        } else {
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
             Toast.makeText(this, "בלי הרשאת מיקרופון אפשר רק לבחור סולם ידנית ולחפש אקורדים", Toast.LENGTH_LONG).show()
+            return
+        }
+        when (requestCode) {
+            REQ_MIC -> { analyzerListening = true; capture.start(); updateListenButton() }
+            REQ_MIC_TUNER -> if (tunerMode) setMode(true)
         }
     }
 
     private fun updateListenButton() {
-        val on = capture.isRunning
+        val on = analyzerListening
         listenButton.text = if (on) "עצור האזנה" else "התחל להאזין"
         listenButton.background = pill(if (on) Palette.SURFACE_2 else Palette.AMBER)
         listenButton.setTextColor(if (on) Palette.TEXT else Palette.BG)
         statusText.text = if (on) "מאזין. נגן או השמע מוזיקה ליד הטלפון." else "ההאזנה כבויה"
-        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (on || tunerMode) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -275,8 +342,15 @@ class MainActivity : Activity() {
 
         // Key
         if (key == null) {
-            keyText.text = "—"
-            keySub.text = "השמע מוזיקה, או בחר סולם ידנית"
+            val guess = tracker.tentativeKey
+            if (analyzerListening && tracker.heardSeconds > 0.5) {
+                val pct = (tracker.keyProgress * 100).toInt()
+                keyText.text = "מזהה סולם… $pct%"
+                keySub.text = if (guess != null) "ניחוש ראשוני: ${guess.name()}. הסולם יוצג אחרי כ-12 שניות של מוזיקה." else "ממתין למוזיקה"
+            } else {
+                keyText.text = "—"
+                keySub.text = "השמע מוזיקה, או בחר סולם ידנית"
+            }
             scaleNotesText.text = ""
             quarterNote.visibility = View.GONE
         } else {
@@ -286,9 +360,8 @@ class MainActivity : Activity() {
                 listOf(desc, "נבחר ידנית").filter { it.isNotEmpty() }.joinToString("   ·   ")
             } else {
                 val r = tracker.keyRanking
-                val fit = (r[0].score * 100).toInt().coerceIn(0, 100)
-                val alt = r.drop(1).firstOrNull { it.key != r[0].key }?.key?.name()
-                listOf(desc, "התאמה $fit%", if (alt != null) "חלופה: $alt" else "")
+                val alt = r.firstOrNull { it.key != key }?.key?.name()
+                listOf(desc, if (alt != null) "חלופה: $alt" else "")
                     .filter { it.isNotEmpty() }.joinToString("   ·   ")
             }
             scaleNotesText.text = "תווי הסולם:  " + key.scaleText()
@@ -317,7 +390,7 @@ class MainActivity : Activity() {
         triadsButton.setTextColor(if (!showSevenths) Palette.BG else Palette.TEXT)
         seventhsButton.background = pill(if (showSevenths) Palette.TEAL else Palette.SURFACE_2)
         seventhsButton.setTextColor(if (showSevenths) Palette.BG else Palette.TEXT)
-        if (key != chipsKey || showSevenths != chipsSevenths || selectedChord != chipsSelected) buildChips(key)
+        if (key != chipsKey || showSevenths != chipsSevenths || selectedChord != chipsSelected || current != chipsLive) buildChips(key, current)
 
         // Detail: the picked chord, or follow the live chord
         val detail = selectedChord ?: current
@@ -326,13 +399,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildChips(key: Key?) {
+    private fun buildChips(key: Key?, live: Chord?) {
+        chipsLive = live
         chipsKey = key
         chipsSevenths = showSevenths
         chipsSelected = selectedChord
         chipsBox.removeAllViews()
         if (key == null) {
-            chipsBox.addView(text("כשיזוהה סולם (או תבחר אחד) יופיעו כאן כל האקורדים שלו", 14f, Palette.MUTED))
+            chipsBox.addView(text("כשיזוהה סולם (או תבחר אחד) יופיעו כאן האקורדים שמתאימים לו. האקורד שמתנגן יודגש בטורקיז.", 14f, Palette.MUTED))
             return
         }
         val items = key.diatonic()
@@ -347,14 +421,19 @@ class MainActivity : Activity() {
             }
             val chord = if (showSevenths) seventh else triad
             val isSel = chord == selectedChord
+            val isLive = live != null && (live == triad || live == seventh)
             val chip = TextView(this).apply {
                 gravity = Gravity.CENTER
                 setPadding(dp(2), dp(10), dp(2), dp(10))
                 text = "${chord.name(key.spelling)}\n$numeral"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                setTextColor(if (isSel) Palette.BG else Palette.TEXT)
+                setTextColor(if (isSel || isLive) Palette.BG else Palette.TEXT)
                 typeface = Typeface.DEFAULT_BOLD
-                background = rounded(if (isSel) Palette.AMBER else Palette.SURFACE_2, 12f)
+                background = rounded(when {
+                    isSel -> Palette.AMBER
+                    isLive -> Palette.TEAL
+                    else -> Palette.SURFACE_2
+                }, 12f)
                 setOnClickListener {
                     if (selectedChord == chord) {
                         selectedChord = null
@@ -438,12 +517,29 @@ class MainActivity : Activity() {
     // ---------- Layout ----------
 
     private fun buildUi(): View {
-        val root = LinearLayout(this).apply {
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(32))
+            setPadding(dp(16), dp(16), dp(16), dp(32))
         }
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tabAnalyzer = smallButton("אקורדים וסולם") { setMode(false) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f) }
+        tabTuner = smallButton("טיונר") { setMode(true) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f) }
+        tabs.addView(tabAnalyzer, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(8) })
+        tabs.addView(tabTuner, LinearLayout.LayoutParams(0, dp(46), 1f))
+        outer.addView(tabs)
 
-        root.addView(text("מזהה אקורדים וסולמות", 15f, Palette.MUTED))
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        analyzerPage = root
+        outer.addView(root, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        tunerPage = TunerPage(this) { midi ->
+            player.play {
+                val out = FloatArray(SynthMath.SR * 3)
+                SynthMath.pluck(out, 0, midi.toDouble(), 3.0, 0.6)
+                out
+            }
+        }
+        outer.addView(tunerPage.view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
+
         listenButton = Button(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             typeface = Typeface.DEFAULT_BOLD
@@ -506,16 +602,9 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(MATCH_PARENT, dp(44)).apply { topMargin = dp(10) })
         root.addView(keyPanel, panelParams())
 
-        // Live notes
-        val notesPanel = panel()
-        notesPanel.addView(text("תווים שנשמעים עכשיו", 13f, Palette.MUTED))
-        chromaView = ChromaView(this).apply { layoutDirection = View.LAYOUT_DIRECTION_LTR }
-        notesPanel.addView(chromaView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
-        root.addView(notesPanel, panelParams())
-
         // Chords in the key
         val chordsPanel = panel()
-        chordsPanel.addView(text("אקורדים בסולם", 13f, Palette.MUTED))
+        chordsPanel.addView(text("אקורדים שמתאימים לסולם", 13f, Palette.MUTED))
         val toggle = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         triadsButton = smallButton("משולשים") { showSevenths = false; refresh() }
         seventhsButton = smallButton("ספטאקורדים") { showSevenths = true; refresh() }
@@ -525,6 +614,13 @@ class MainActivity : Activity() {
         chipsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         chordsPanel.addView(chipsBox)
         root.addView(chordsPanel, panelParams())
+
+        // Live notes
+        val notesPanel = panel()
+        notesPanel.addView(text("תווים שנשמעים עכשיו", 13f, Palette.MUTED))
+        chromaView = ChromaView(this).apply { layoutDirection = View.LAYOUT_DIRECTION_LTR }
+        notesPanel.addView(chromaView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        root.addView(notesPanel, panelParams())
 
         // Chord search + detail
         val detail = panel()
@@ -584,11 +680,21 @@ class MainActivity : Activity() {
         root.addView(detail, panelParams())
 
         updateListenButton()
-        return ScrollView(this).apply {
+        val scroll = ScrollView(this).apply {
             setBackgroundColor(Palette.BG)
             isFillViewport = true
-            addView(root, MATCH_PARENT, WRAP_CONTENT)
+            addView(outer, MATCH_PARENT, WRAP_CONTENT)
         }
+        tabAnalyzer.post { setTabs() }
+        return scroll
+    }
+
+    private fun setTabs() {
+        tabAnalyzer.background = pill(if (!tunerMode) Palette.AMBER else Palette.SURFACE_2)
+        tabAnalyzer.setTextColor(if (!tunerMode) Palette.BG else Palette.TEXT)
+        tabTuner.background = pill(if (tunerMode) Palette.AMBER else Palette.SURFACE_2)
+        tabTuner.setTextColor(if (tunerMode) Palette.BG else Palette.TEXT)
+        tunerPage.view.visibility = if (tunerMode) View.VISIBLE else View.GONE
     }
 
     private fun panel() = LinearLayout(this).apply {
@@ -628,5 +734,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_MIC = 1
+        private const val REQ_MIC_TUNER = 2
+        private const val TUNER_SIZE = 4096
     }
 }

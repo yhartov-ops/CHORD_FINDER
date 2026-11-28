@@ -27,7 +27,7 @@ class ChromaExtractor(private val sampleRate: Int, val size: Int) {
     private val cosT = DoubleArray(size / 2) { cos(-2 * PI * it / size) }
     private val sinT = DoubleArray(size / 2) { sin(-2 * PI * it / size) }
 
-    private val minBin = (70.0 * size / sampleRate).toInt().coerceAtLeast(2)
+    private val minBin = (MIN_FREQ * size / sampleRate).toInt().coerceAtLeast(2)
     private val maxBin = (MAX_FREQ * size / sampleRate).toInt().coerceAtMost(size / 2 - 2)
 
     private val peakFreq = DoubleArray(512)
@@ -136,101 +136,209 @@ class ChromaExtractor(private val sampleRate: Int, val size: Int) {
 
     companion object {
         const val SILENCE_DB = -55.0
+        var MIN_FREQ = 55.0
         var MAX_FREQ = 1500.0
         var PARENT_RATIO = 0.15
         var DAMP = 0.3
     }
 }
 
-/** How quickly the shown chord may change. */
+/** How readily the shown chord may change. */
 enum class Stability(
     val hebrew: String,
+    /** Evidence needed to switch chord (Viterbi switching penalty). */
+    val penalty: Double,
+    /** Light smoothing of the per-frame chroma. */
     val alpha: Double,
-    val stableFrames: Int,
-    val margin: Double,
-    val keyPrior: Double
+    val keyPrior: Double,
+    /** Simple vocabulary (major, minor, 7, m7) is steadier for full songs. */
+    val simple: Boolean,
+    /** Decide each moment this many seconds later, after seeing what follows. */
+    val lag: Double
 ) {
-    FAST("מהיר", 0.35, 4, 0.0, 1.04),
-    NORMAL("רגיל", 0.22, 6, 0.03, 1.05),
-    SONG("שיר מלא", 0.16, 7, 0.05, 1.08)
+    FAST("מהיר", 3.0, 0.5, 1.04, false, 0.1),
+    NORMAL("רגיל", 5.0, 0.5, 1.05, false, 0.15),
+    SONG("שיר מלא", 10.0, 0.5, 1.07, true, 0.25)
 }
 
-/** Combines frames over time: a long memory for the key and a short one for the chord. */
-class HarmonyTracker {
+/**
+ * Tracks key and chord over time.
+ * Key: needs a warm-up of real music before it is shown, then changes only when another
+ * key leads steadily. Chord: online Viterbi decoding, so a clear change switches fast while
+ * a passing melody note never builds up enough evidence to cause a switch.
+ */
+class HarmonyTracker(private val frameSeconds: Double = 2048.0 / 44100.0) {
     val keyChroma = DoubleArray(12)
     val chordChroma = DoubleArray(12)
     val bassChroma = DoubleArray(12)
 
     var stability = Stability.NORMAL
+        set(v) {
+            if (field != v) { field = v; buildStates() }
+        }
     var lockedKey: Key? = null
     var keyRanking: List<KeyResult> = emptyList()
+        private set
+    /** Key shown to the user (after warm-up and steadiness checks). */
+    var confirmedKey: Key? = null
         private set
     var currentChord: ChordResult? = null
         private set
     val history = ArrayList<Chord>()
 
-    private var candidate: Chord? = null
-    private var candidateCount = 0
+    /** Seconds of actual music heard so far (for the key warm-up). */
+    var heardSeconds = 0.0
+        private set
+    val keyProgress: Double get() = (heardSeconds / KEY_WARMUP_S).coerceIn(0.0, 1.0)
+    /** Best current guess, also during warm-up. */
+    val tentativeKey: Key? get() = keyRanking.firstOrNull()?.key
+
+    private var challenger: Key? = null
+    private var challengerSeconds = 0.0
     private var silentFrames = 0
 
+    private var states: List<Chord> = emptyList()
+    private var delta = DoubleArray(0)
+    private var lagFrames = 1
+    /** Ring buffer of back-pointers for fixed-lag decoding. */
+    private var back: Array<IntArray> = emptyArray()
+    private var backPos = 0
+    private var backCount = 0
+    private val keyDecay = Math.pow(0.5, frameSeconds / KEY_HALF_LIFE_S)
+
     val key: Key?
-        get() = lockedKey ?: keyRanking.firstOrNull()?.key
+        get() = lockedKey ?: confirmedKey
+
+    init { buildStates() }
+
+    private fun buildStates() {
+        val qs = if (stability.simple) listOf(Quality.MAJ, Quality.MIN, Quality.DOM7, Quality.MIN7)
+                 else Quality.values().filter { it.detect }
+        states = (0 until 12).flatMap { r -> qs.map { Chord(r, it) } }
+        delta = DoubleArray(states.size)
+        lagFrames = maxOf(1, Math.round(stability.lag / frameSeconds).toInt())
+        back = Array(lagFrames) { IntArray(states.size) }
+        backPos = 0
+        backCount = 0
+        currentChord?.let { c ->
+            val i = states.indexOf(c.chord)
+            if (i >= 0) delta[i] = stability.penalty
+        }
+    }
 
     fun reset() {
         keyChroma.fill(0.0)
         chordChroma.fill(0.0)
         bassChroma.fill(0.0)
         keyRanking = emptyList()
+        confirmedKey = null
+        challenger = null
+        challengerSeconds = 0.0
+        heardSeconds = 0.0
         currentChord = null
         history.clear()
-        candidate = null
-        candidateCount = 0
+        delta.fill(0.0)
+        backCount = 0
     }
 
     fun add(frame: Frame) {
         if (frame.silent) {
             silentFrames++
             for (i in 0 until 12) { chordChroma[i] *= 0.7; bassChroma[i] *= 0.7 }
-            if (silentFrames > 6) currentChord = null
+            if (silentFrames * frameSeconds > 0.6) {
+                currentChord = null
+                delta.fill(0.0)
+                backCount = 0
+            }
             return
         }
         silentFrames = 0
+        heardSeconds += frameSeconds
         val a = stability.alpha
         for (i in 0 until 12) {
-            keyChroma[i] = keyChroma[i] * KEY_DECAY + frame.chroma[i]
+            keyChroma[i] = keyChroma[i] * keyDecay + frame.chroma[i] + BASS_KEY_WEIGHT * frame.bass[i]
             chordChroma[i] = chordChroma[i] * (1 - a) + frame.chroma[i] * a
             bassChroma[i] = bassChroma[i] * (1 - a) + frame.bass[i] * a
         }
-        keyRanking = KeyDetector.rank(keyChroma)
-        val k = key
+        updateKey()
+        updateChord()
+    }
 
-        val best = ChordDetector.best(chordChroma, bassChroma, k, stability.keyPrior) ?: return
-        if (best.score < MIN_CHORD_SCORE) return
-        val cur = currentChord
-        if (cur != null && cur.chord != best.chord) {
-            // Hysteresis: the new chord must clearly beat the one on screen
-            val curScore = ChordDetector.scoreOf(cur.chord, chordChroma, bassChroma, k, stability.keyPrior)
-            if (best.score < curScore + stability.margin) {
-                candidate = null
-                candidateCount = 0
-                return
-            }
+    private fun updateKey() {
+        keyRanking = KeyDetector.rank(keyChroma)
+        val top = keyRanking.firstOrNull()?.key ?: return
+        if (heardSeconds < KEY_WARMUP_S) return
+        val shown = confirmedKey
+        if (shown == null) {
+            confirmedKey = top
+            return
         }
-        if (best.chord == candidate) candidateCount++ else {
-            candidate = best.chord
-            candidateCount = 1
+        if (top == shown) {
+            challenger = null
+            challengerSeconds = 0.0
+            return
         }
-        if (candidateCount >= stability.stableFrames || cur == null && candidateCount >= 2) {
-            if (cur?.chord != best.chord && history.lastOrNull() != best.chord) {
-                history.add(best.chord)
-                if (history.size > 16) history.removeAt(0)
-            }
-            currentChord = best
+        if (top == challenger) challengerSeconds += frameSeconds else {
+            challenger = top
+            challengerSeconds = frameSeconds
+        }
+        if (challengerSeconds >= KEY_SWITCH_S) {
+            confirmedKey = top
+            challenger = null
+            challengerSeconds = 0.0
         }
     }
 
+    private fun updateChord() {
+        val norm = Math.sqrt(chordChroma.sumOf { it * it })
+        if (norm < 1e-9) return
+        val k = key
+        val diatonic = k?.diatonic()?.flatMap { listOf(it.second, it.third) }?.toSet() ?: emptySet()
+        val bassPc = ChordDetector.bassPcOf(bassChroma)
+        var prevBest = Double.NEGATIVE_INFINITY
+        var prevArg = 0
+        for (i in delta.indices) if (delta[i] > prevBest) { prevBest = delta[i]; prevArg = i }
+        val stay = prevBest - stability.penalty
+        val bp = back[backPos]
+        val scores = DoubleArray(states.size)
+        for (i in states.indices) {
+            val sc = ChordDetector.score(states[i], chordChroma, norm, bassPc, diatonic, stability.keyPrior)
+            scores[i] = sc
+            if (delta[i] >= stay) { bp[i] = i } else { delta[i] = stay; bp[i] = prevArg }
+            delta[i] += BETA * sc
+        }
+        var mx = Double.NEGATIVE_INFINITY
+        var best = 0
+        for (i in delta.indices) if (delta[i] > mx) { mx = delta[i]; best = i }
+        for (i in delta.indices) delta[i] -= mx
+        backPos = (backPos + 1) % lagFrames
+        if (backCount < lagFrames) backCount++
+
+        // Follow the best path back lagFrames steps: brief detours that did not last are dropped
+        var state = best
+        var pos = backPos
+        for (k in 0 until backCount - 1) {
+            pos = (pos - 1 + lagFrames) % lagFrames
+            state = back[pos][state]
+        }
+        if (backCount < lagFrames) return
+        val sc = scores[state]
+        if (sc < MIN_CHORD_SCORE && currentChord == null) return
+
+        val chord = states[state]
+        if (currentChord?.chord != chord && history.lastOrNull() != chord) {
+            history.add(chord)
+            if (history.size > 16) history.removeAt(0)
+        }
+        currentChord = ChordResult(chord, sc)
+    }
+
     companion object {
-        const val KEY_DECAY = 0.997      // about 30 seconds of memory
-        const val MIN_CHORD_SCORE = 0.72
+        const val KEY_HALF_LIFE_S = 25.0
+        const val BASS_KEY_WEIGHT = 0.5
+        const val KEY_WARMUP_S = 12.0
+        const val KEY_SWITCH_S = 8.0
+        const val BETA = 10.0
+        const val MIN_CHORD_SCORE = 0.70
     }
 }
