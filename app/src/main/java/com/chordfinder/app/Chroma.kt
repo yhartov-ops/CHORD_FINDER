@@ -9,8 +9,11 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** One analysed block: full chroma, low-register chroma, input level. */
-class Frame(val chroma: DoubleArray, val bass: DoubleArray, val levelDb: Double) {
+/**
+ * One analysed block: full chroma, low-register (bass) chroma, accompaniment chroma
+ * (weighted toward the low and middle register, where chords live) and input level.
+ */
+class Frame(val chroma: DoubleArray, val bass: DoubleArray, val accomp: DoubleArray, val levelDb: Double) {
     val silent: Boolean get() = chroma.sum() <= 0.0
 }
 
@@ -49,7 +52,8 @@ class ChromaExtractor(private val sampleRate: Int, val size: Int) {
         levelDb = if (rms > 1e-9) 20 * log10(rms) else -100.0
         val chroma = DoubleArray(12)
         val bass = DoubleArray(12)
-        if (levelDb < SILENCE_DB) return Frame(chroma, bass, levelDb)
+        val accomp = DoubleArray(12)
+        if (levelDb < SILENCE_DB) return Frame(chroma, bass, accomp, levelDb)
 
         fft()
         var peak = 0.0
@@ -89,12 +93,23 @@ class ChromaExtractor(private val sampleRate: Int, val size: Int) {
             val pc = ((midi.roundToInt() % 12) + 12) % 12
             chroma[pc] += w
             if (f < 260) bass[pc] += w
+            accomp[pc] += w * registerWeight(f)
         }
         val total = chroma.sum()
         if (total > 0) for (i in 0 until 12) chroma[i] /= total
         val bt = bass.sum()
         if (bt > 0) for (i in 0 until 12) bass[i] /= bt
-        return Frame(chroma, bass, levelDb)
+        val at = accomp.sum()
+        if (at > 0) for (i in 0 until 12) accomp[i] /= at
+        return Frame(chroma, bass, accomp, levelDb)
+    }
+
+    /** Melody and solos sit high; the harmony lives in the bass and middle register. */
+    private fun registerWeight(f: Double): Double = when {
+        f < 260 -> 1.8
+        f < 520 -> 1.0
+        f < 900 -> 0.45
+        else -> 0.15
     }
 
     private fun fft() {
@@ -148,24 +163,28 @@ enum class Stability(
     val hebrew: String,
     /** Evidence needed to switch chord (Viterbi switching penalty). */
     val penalty: Double,
-    /** Light smoothing of the per-frame chroma. */
     val alpha: Double,
     val keyPrior: Double,
-    /** Simple vocabulary (major, minor, 7, m7) is steadier for full songs. */
+    /** Simple vocabulary: major, minor, 7, m7. */
     val simple: Boolean,
     /** Decide each moment this many seconds later, after seeing what follows. */
-    val lag: Double
+    val lag: Double,
+    /** Accompaniment mode: weight low register, only chords of the key, minimum chord length. */
+    val accompaniment: Boolean,
+    val minHold: Double
 ) {
-    FAST("מהיר", 3.0, 0.5, 1.04, false, 0.1),
-    NORMAL("רגיל", 5.0, 0.5, 1.05, false, 0.15),
-    SONG("שיר מלא", 10.0, 0.5, 1.07, true, 0.25)
+    FAST("נגינה לבד", 3.0, 0.5, 1.04, false, 0.1, false, 0.0),
+    NORMAL("רגיל", 5.0, 0.5, 1.05, false, 0.15, false, 0.0),
+    SONG("ליווי לשיר", 12.0, 0.5, 1.0, true, 0.25, true, 0.6)
 }
 
 /**
  * Tracks key and chord over time.
  * Key: needs a warm-up of real music before it is shown, then changes only when another
- * key leads steadily. Chord: online Viterbi decoding, so a clear change switches fast while
- * a passing melody note never builds up enough evidence to cause a switch.
+ * key leads steadily. Chord: online Viterbi decoding with a short look-ahead, so a clear
+ * change switches fast while a passing melody note never builds up enough evidence.
+ * In accompaniment mode only the chords of the key are candidates and a chord stays on
+ * screen for a minimum time, so the result is a chord you can play along with.
  */
 class HarmonyTracker(private val frameSeconds: Double = 2048.0 / 44100.0) {
     val keyChroma = DoubleArray(12)
@@ -177,30 +196,29 @@ class HarmonyTracker(private val frameSeconds: Double = 2048.0 / 44100.0) {
             if (field != v) { field = v; buildStates() }
         }
     var lockedKey: Key? = null
+        set(v) { field = v; buildStates() }
     var keyRanking: List<KeyResult> = emptyList()
         private set
-    /** Key shown to the user (after warm-up and steadiness checks). */
     var confirmedKey: Key? = null
         private set
     var currentChord: ChordResult? = null
         private set
     val history = ArrayList<Chord>()
 
-    /** Seconds of actual music heard so far (for the key warm-up). */
     var heardSeconds = 0.0
         private set
     val keyProgress: Double get() = (heardSeconds / KEY_WARMUP_S).coerceIn(0.0, 1.0)
-    /** Best current guess, also during warm-up. */
     val tentativeKey: Key? get() = keyRanking.firstOrNull()?.key
 
     private var challenger: Key? = null
     private var challengerSeconds = 0.0
     private var silentFrames = 0
+    private var shownSeconds = 0.0
 
     private var states: List<Chord> = emptyList()
+    private var statesKey: Key? = null
     private var delta = DoubleArray(0)
     private var lagFrames = 1
-    /** Ring buffer of back-pointers for fixed-lag decoding. */
     private var back: Array<IntArray> = emptyArray()
     private var backPos = 0
     private var backCount = 0
@@ -212,18 +230,33 @@ class HarmonyTracker(private val frameSeconds: Double = 2048.0 / 44100.0) {
     init { buildStates() }
 
     private fun buildStates() {
-        val qs = if (stability.simple) listOf(Quality.MAJ, Quality.MIN, Quality.DOM7, Quality.MIN7)
-                 else Quality.values().filter { it.detect }
-        states = (0 until 12).flatMap { r -> qs.map { Chord(r, it) } }
+        val k = key
+        statesKey = k
+        states = if (stability.accompaniment && k != null) {
+            // Chords of the key (triads), plus the dominant seventh
+            val list = LinkedHashSet<Chord>()
+            for ((_, triad, seventh) in k.diatonic()) {
+                list.add(triad)
+                if (seventh.quality == Quality.DOM7) list.add(seventh)
+            }
+            list.toList()
+        } else {
+            val qs = when {
+                stability.accompaniment -> listOf(Quality.MAJ, Quality.MIN)
+                stability.simple -> listOf(Quality.MAJ, Quality.MIN, Quality.DOM7, Quality.MIN7)
+                else -> Quality.values().filter { it.detect }
+            }
+            (0 until 12).flatMap { r -> qs.map { Chord(r, it) } }
+        }
         delta = DoubleArray(states.size)
-        lagFrames = maxOf(1, Math.round(stability.lag / frameSeconds).toInt())
-        back = Array(lagFrames) { IntArray(states.size) }
-        backPos = 0
-        backCount = 0
         currentChord?.let { c ->
             val i = states.indexOf(c.chord)
             if (i >= 0) delta[i] = stability.penalty
         }
+        lagFrames = maxOf(1, Math.round(stability.lag / frameSeconds).toInt())
+        back = Array(lagFrames) { IntArray(states.size) }
+        backPos = 0
+        backCount = 0
     }
 
     fun reset() {
@@ -237,8 +270,7 @@ class HarmonyTracker(private val frameSeconds: Double = 2048.0 / 44100.0) {
         heardSeconds = 0.0
         currentChord = null
         history.clear()
-        delta.fill(0.0)
-        backCount = 0
+        buildStates()
     }
 
     fun add(frame: Frame) {
@@ -254,13 +286,16 @@ class HarmonyTracker(private val frameSeconds: Double = 2048.0 / 44100.0) {
         }
         silentFrames = 0
         heardSeconds += frameSeconds
+        shownSeconds += frameSeconds
         val a = stability.alpha
+        val src = if (stability.accompaniment) frame.accomp else frame.chroma
         for (i in 0 until 12) {
             keyChroma[i] = keyChroma[i] * keyDecay + frame.chroma[i] + BASS_KEY_WEIGHT * frame.bass[i]
-            chordChroma[i] = chordChroma[i] * (1 - a) + frame.chroma[i] * a
+            chordChroma[i] = chordChroma[i] * (1 - a) + src[i] * a
             bassChroma[i] = bassChroma[i] * (1 - a) + frame.bass[i] * a
         }
         updateKey()
+        if (key != statesKey) buildStates()
         updateChord()
     }
 
@@ -326,9 +361,14 @@ class HarmonyTracker(private val frameSeconds: Double = 2048.0 / 44100.0) {
         if (sc < MIN_CHORD_SCORE && currentChord == null) return
 
         val chord = states[state]
-        if (currentChord?.chord != chord && history.lastOrNull() != chord) {
-            history.add(chord)
-            if (history.size > 16) history.removeAt(0)
+        val cur = currentChord
+        if (cur != null && cur.chord != chord && shownSeconds < stability.minHold) return
+        if (cur?.chord != chord) {
+            shownSeconds = 0.0
+            if (history.lastOrNull() != chord) {
+                history.add(chord)
+                if (history.size > 16) history.removeAt(0)
+            }
         }
         currentChord = ChordResult(chord, sc)
     }

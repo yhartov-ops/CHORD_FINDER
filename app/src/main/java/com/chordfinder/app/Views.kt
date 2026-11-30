@@ -8,16 +8,37 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.View
 
+enum class Theme(
+    val hebrew: String, val light: Boolean,
+    val bg: String, val surface: String, val surface2: String,
+    val text: String, val muted: String, val amber: String, val teal: String
+) {
+    NIGHT("לילה (כחול כהה)", false, "#14213D", "#1D2D52", "#26396A", "#EDEFF5", "#9AA6C4", "#F2A541", "#4CC9B0"),
+    CHARCOAL("פחם", false, "#121212", "#1E1E1E", "#2C2C2C", "#F2F2F2", "#A0A0A0", "#FFB74D", "#64D8CB"),
+    FOREST("יער", false, "#10241C", "#173327", "#214636", "#EEF3EC", "#9DB5A6", "#E9C46A", "#7FD1AE"),
+    PLUM("שזיף", false, "#241433", "#321C46", "#43275D", "#F4EEF8", "#B7A5C6", "#FF8A65", "#80CBC4"),
+    LIGHT("בהיר", true, "#F6F3EC", "#FFFFFF", "#E7E2D6", "#1E2433", "#6B7080", "#C2660A", "#0E7C6B"),
+    CONTRAST("ניגודיות גבוהה", false, "#000000", "#111111", "#333333", "#FFFFFF", "#CCCCCC", "#FFD400", "#00E5FF");
+}
+
 object Palette {
-    val BG = Color.parseColor("#14213D")
-    val SURFACE = Color.parseColor("#1D2D52")
-    val SURFACE_2 = Color.parseColor("#26396A")
-    val TEXT = Color.parseColor("#EDEFF5")
-    val MUTED = Color.parseColor("#9AA6C4")
-    val AMBER = Color.parseColor("#F2A541")
-    val TEAL = Color.parseColor("#4CC9B0")
+    var BG = 0; var SURFACE = 0; var SURFACE_2 = 0; var TEXT = 0; var MUTED = 0; var AMBER = 0; var TEAL = 0
+    var light = false
     val IVORY = Color.parseColor("#F6F3EA")
     val EBONY = Color.parseColor("#1A1A22")
+
+    init { apply(Theme.NIGHT) }
+
+    fun apply(t: Theme) {
+        BG = Color.parseColor(t.bg)
+        SURFACE = Color.parseColor(t.surface)
+        SURFACE_2 = Color.parseColor(t.surface2)
+        TEXT = Color.parseColor(t.text)
+        MUTED = Color.parseColor(t.muted)
+        AMBER = Color.parseColor(t.amber)
+        TEAL = Color.parseColor(t.teal)
+        light = t.light
+    }
 }
 
 private fun Context.dp(v: Float) = v * resources.displayMetrics.density

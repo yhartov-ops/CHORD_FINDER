@@ -90,8 +90,19 @@ class MainActivity : Activity() {
     private var currentVoicing: GuitarVoicing? = null
     private var currentDetailChord: Chord? = null
 
+    private val prefs by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val theme = Theme.values().firstOrNull { it.name == prefs.getString("theme", null) } ?: Theme.NIGHT
+        Palette.apply(theme)
+        tracker.stability = Stability.values().firstOrNull { it.name == prefs.getString("stability", null) } ?: Stability.SONG
+        if (Palette.light) {
+            var flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (android.os.Build.VERSION.SDK_INT >= 26) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = flags
+        }
         window.statusBarColor = Palette.BG
         window.navigationBarColor = Palette.BG
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
@@ -212,8 +223,28 @@ class MainActivity : Activity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    private fun dialog() = AlertDialog.Builder(
+        this,
+        if (Palette.light) android.R.style.Theme_Material_Light_Dialog_Alert else android.R.style.Theme_Material_Dialog_Alert
+    )
+
+    private fun openSettings() {
+        val themes = Theme.values()
+        val current = Theme.values().indexOfFirst { it.name == prefs.getString("theme", null) }.coerceAtLeast(0)
+        dialog()
+            .setTitle("ערכת צבעים")
+            .setSingleChoiceItems(themes.map { it.hebrew }.toTypedArray(), current) { d, which ->
+                prefs.edit().putString("theme", themes[which].name).apply()
+                d.dismiss()
+                if (which != current) recreate()
+            }
+            .setNegativeButton("סגור", null)
+            .show()
+    }
+
     private fun setStability(s: Stability) {
         tracker.stability = s
+        prefs.edit().putString("stability", s.name).apply()
         for ((st, b) in stabilityButtons) {
             val on = st == s
             b.background = pill(if (on) Palette.TEAL else Palette.SURFACE_2)
@@ -258,7 +289,7 @@ class MainActivity : Activity() {
                 return tv
             }
         }
-        AlertDialog.Builder(this)
+        dialog()
             .setTitle("בחר סולם")
             .setAdapter(adapter) { _, which ->
                 val r = rows[which]
@@ -276,7 +307,7 @@ class MainActivity : Activity() {
     private fun chooseTonic(type: ScaleType) {
         val keys = (0 until 12).map { Key(it, type) }
         val labels = keys.map { it.spelling.name(it.tonic) }
-        AlertDialog.Builder(this)
+        dialog()
             .setTitle("${type.hebrew}: על איזה תו?")
             .setItems(labels.toTypedArray()) { _, which ->
                 tracker.lockedKey = keys[which]
@@ -526,6 +557,8 @@ class MainActivity : Activity() {
         tabTuner = smallButton("טיונר") { setMode(true) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f) }
         tabs.addView(tabAnalyzer, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(8) })
         tabs.addView(tabTuner, LinearLayout.LayoutParams(0, dp(46), 1f))
+        tabs.addView(smallButton("⚙") { openSettings() }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) },
+            LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginStart = dp(8) })
         outer.addView(tabs)
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -552,9 +585,9 @@ class MainActivity : Activity() {
 
         // Stability selector
         val stabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        stabRow.addView(text("החלפת אקורד:", 13f, Palette.MUTED), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
+        stabRow.addView(text("מצב:", 13f, Palette.MUTED), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(6) })
         for (s in Stability.values()) {
-            val b = smallButton(s.hebrew) { setStability(s) }
+            val b = smallButton(s.hebrew) { setStability(s) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); setSingleLine(true) }
             stabilityButtons[s] = b
             stabRow.addView(b, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
         }
