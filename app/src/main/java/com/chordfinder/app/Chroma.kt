@@ -39,7 +39,7 @@ object Tuning {
     @JvmField var AUTO_TUNE = 1
     @JvmField var TUNE_DECAY = 0.995
     @JvmField var TUNE_MIN_FRAMES = 100.0
-    @JvmField var TUNE_MIN_R = 0.3
+    @JvmField var TUNE_MIN_R = 0.1
 }
 
 /**
@@ -77,9 +77,22 @@ class ChromaExtractor(private val sampleRate: Int, val size: Int) {
     private var tuneY = 0.0
     private var tuneW = 0.0
     private var tuneFrames = 0.0
+    /** Overall tuning offset of everything processed so far (semitones), for whole-recording analysis. */
+    fun overallTuning(): Double {
+        if (totW <= 0) return 0.0
+        val r = sqrt(totX * totX + totY * totY) / totW
+        val est = Math.atan2(totY, totX) / (2 * PI)
+        return if (r > Tuning.TUNE_MIN_R && abs(est) > 0.08) est.coerceIn(-0.35, 0.35) else 0.0
+    }
+    private var totX = 0.0
+    private var totY = 0.0
+    private var totW = 0.0
+
     /** Detected tuning offset in semitones (e.g. -0.19 = 19 cents flat). */
     var tuning = 0.0
         private set
+    /** When set (whole-recording analysis), this offset is used instead of the running estimate. */
+    var fixedTuning: Double? = null
 
     fun process(samples: FloatArray): Frame {
         require(samples.size == size)
@@ -119,7 +132,9 @@ class ChromaExtractor(private val sampleRate: Int, val size: Int) {
                 n++
             }
         }
-        if (Tuning.AUTO_TUNE == 1) {
+        val fixed = fixedTuning
+        if (fixed != null) tuning = fixed
+        else if (Tuning.AUTO_TUNE == 1) {
             val d = Tuning.TUNE_DECAY
             tuneX *= d; tuneY *= d; tuneW *= d; tuneFrames = tuneFrames * d + 1
             for (p in 0 until n) {
@@ -127,6 +142,7 @@ class ChromaExtractor(private val sampleRate: Int, val size: Int) {
                 val ang = 2 * PI * (m - Math.round(m))
                 val w = sqrt(peakMag[p])
                 tuneX += w * cos(ang); tuneY += w * sin(ang); tuneW += w
+                totX += w * cos(ang); totY += w * sin(ang); totW += w
             }
             // Use the estimate only after several seconds of consistent evidence,
             // and only for a clear offset (a single strum or a sung note is not enough)

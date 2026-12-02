@@ -46,6 +46,11 @@ class MainActivity : Activity() {
 
     private lateinit var analyzerPage: LinearLayout
     private lateinit var tunerPage: TunerPage
+    private lateinit var recordPage: RecordPage
+    private lateinit var tabRecord: Button
+    /** 0 = live chords, 1 = record & analyse, 2 = tuner */
+    private var mode = 0
+    private var pendingMic: (() -> Unit)? = null
     private lateinit var tabAnalyzer: Button
     private lateinit var tabTuner: Button
     private var chipsLive: Chord? = null
@@ -118,12 +123,15 @@ class MainActivity : Activity() {
                 }
             }
         )
+        // The temporary song recording never outlives a visit to the app
+        if (savedInstanceState == null) SongRecorder.deleteTemp(this)
         setContentView(buildUi())
         refresh()
     }
 
     override fun onPause() {
         super.onPause()
+        recordPage.pause()
         player.stop()
         if (capture.isRunning) capture.stop()
         analyzerListening = false
@@ -159,15 +167,19 @@ class MainActivity : Activity() {
 
     private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun setMode(tuner: Boolean) {
-        tunerMode = tuner
-        tabAnalyzer.background = pill(if (!tuner) Palette.AMBER else Palette.SURFACE_2)
-        tabAnalyzer.setTextColor(if (!tuner) Palette.BG else Palette.TEXT)
-        tabTuner.background = pill(if (tuner) Palette.AMBER else Palette.SURFACE_2)
-        tabTuner.setTextColor(if (tuner) Palette.BG else Palette.TEXT)
-        analyzerPage.visibility = if (tuner) View.GONE else View.VISIBLE
-        tunerPage.view.visibility = if (tuner) View.VISIBLE else View.GONE
-        if (tuner) {
+    private fun setMode(m: Int) {
+        if (m != 1 && recordPage.isBusy) {
+            Toast.makeText(this, "עצור קודם את ההקלטה", Toast.LENGTH_SHORT).show()
+            return
+        }
+        mode = m
+        tunerMode = m == 2
+        setTabs()
+        analyzerPage.visibility = if (m == 0) View.VISIBLE else View.GONE
+        recordPage.view.visibility = if (m == 1) View.VISIBLE else View.GONE
+        tunerPage.view.visibility = if (m == 2) View.VISIBLE else View.GONE
+        if (m != 1) recordPage.pause()
+        if (m == 2) {
             player.stop()
             if (!hasMic()) {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_TUNER)
@@ -176,12 +188,49 @@ class MainActivity : Activity() {
             capture.start()
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
+            if (m == 1) analyzerListening = false
             if (!analyzerListening) {
                 capture.stop()
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
             updateListenButton()
         }
+    }
+
+    /** Chord card: piano, three guitar fingerings, and sound. */
+    private fun showChordDialog(chord: Chord, sp: Spelling) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setBackgroundColor(Palette.SURFACE)
+        }
+        box.addView(text(chord.name(sp), 34f, Palette.AMBER).apply {
+            typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            textDirection = View.TEXT_DIRECTION_LTR
+        })
+        box.addView(text(chord.quality.hebrew + "   ·   " + chord.pitchClasses().joinToString("  ") { sp.name(it) }, 14f, Palette.MUTED))
+        val piano = PianoView(this).apply {
+            spelling = sp
+            rootPc = chord.root
+            chordNotes = chord.quality.intervals.map { chord.root + it }.map { if (it > 23) it - 12 else it }
+        }
+        box.addView(piano, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        box.addView(text("גיטרה · הקש על תרשים כדי לשמוע אותו", 13f, Palette.MUTED), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutDirection = View.LAYOUT_DIRECTION_LTR }
+        val vs = GuitarChords.voicings(chord, 3)
+        for (v in vs) row.addView(GuitarView(this).apply {
+            spelling = sp; rootPc = chord.root; voicing = v
+            setOnClickListener { playGuitar(v) }
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        repeat(3 - vs.size) { row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) }
+        box.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        val sound = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        sound.addView(smallButton("▶  גיטרה") { vs.firstOrNull()?.let { playGuitar(it) } }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+        sound.addView(smallButton("▶  פסנתר") { playPianoChord(chord) }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        box.addView(sound, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        val d = dialog().setView(ScrollView(this).apply { addView(box) }).setPositiveButton("סגור", null).create()
+        d.setOnDismissListener { player.stop() }
+        d.show()
     }
 
     // ---------- Listening ----------
@@ -210,7 +259,8 @@ class MainActivity : Activity() {
         }
         when (requestCode) {
             REQ_MIC -> { analyzerListening = true; capture.start(); updateListenButton() }
-            REQ_MIC_TUNER -> if (tunerMode) setMode(true)
+            REQ_MIC_TUNER -> if (tunerMode) setMode(2)
+            REQ_MIC_REC -> { pendingMic?.invoke(); pendingMic = null }
         }
     }
 
@@ -579,10 +629,12 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(32))
         }
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tabAnalyzer = smallButton("אקורדים וסולם") { setMode(false) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f) }
-        tabTuner = smallButton("טיונר") { setMode(true) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f) }
-        tabs.addView(tabAnalyzer, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(8) })
-        tabs.addView(tabTuner, LinearLayout.LayoutParams(0, dp(46), 1f))
+        tabAnalyzer = smallButton("האזנה חיה") { setMode(0) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f) }
+        tabRecord = smallButton("הקלטה וניתוח") { setMode(1) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f) }
+        tabTuner = smallButton("טיונר") { setMode(2) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f) }
+        tabs.addView(tabAnalyzer, LinearLayout.LayoutParams(0, dp(46), 1.1f).apply { marginEnd = dp(6) })
+        tabs.addView(tabRecord, LinearLayout.LayoutParams(0, dp(46), 1.3f).apply { marginEnd = dp(6) })
+        tabs.addView(tabTuner, LinearLayout.LayoutParams(0, dp(46), 0.8f))
         tabs.addView(smallButton("⚙") { openSettings() }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) },
             LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginStart = dp(8) })
         outer.addView(tabs)
@@ -598,6 +650,30 @@ class MainActivity : Activity() {
             }
         }
         outer.addView(tunerPage.view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
+        recordPage = RecordPage(
+            this,
+            requestMic = { then ->
+                if (hasMic()) then() else {
+                    pendingMic = then
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_REC)
+                }
+            },
+            releaseMic = {
+                analyzerListening = false
+                capture.stop()
+                player.stop()
+                updateListenButton()
+            },
+            keepScreenOn = { on ->
+                if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            },
+            showChord = { c, sp -> showChordDialog(c, sp) },
+            allowOtherScales = { tracker.autoOtherScales },
+            makeDialog = { dialog() }
+        )
+        recordPage.view.visibility = View.GONE
+        outer.addView(recordPage.view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
 
         listenButton = Button(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
@@ -749,11 +825,11 @@ class MainActivity : Activity() {
     }
 
     private fun setTabs() {
-        tabAnalyzer.background = pill(if (!tunerMode) Palette.AMBER else Palette.SURFACE_2)
-        tabAnalyzer.setTextColor(if (!tunerMode) Palette.BG else Palette.TEXT)
-        tabTuner.background = pill(if (tunerMode) Palette.AMBER else Palette.SURFACE_2)
-        tabTuner.setTextColor(if (tunerMode) Palette.BG else Palette.TEXT)
-        tunerPage.view.visibility = if (tunerMode) View.VISIBLE else View.GONE
+        for ((i, b) in listOf(tabAnalyzer, tabRecord, tabTuner).withIndex()) {
+            b.background = pill(if (mode == i) Palette.AMBER else Palette.SURFACE_2)
+            b.setTextColor(if (mode == i) Palette.BG else Palette.TEXT)
+        }
+        tunerPage.view.visibility = if (mode == 2) View.VISIBLE else View.GONE
     }
 
     private fun panel() = LinearLayout(this).apply {
@@ -794,6 +870,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_MIC = 1
         private const val REQ_MIC_TUNER = 2
+        private const val REQ_MIC_REC = 3
         private const val TUNER_SIZE = 4096
     }
 }
