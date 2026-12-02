@@ -226,7 +226,7 @@ object KeyDetector {
     private val MINOR = doubleArrayOf(6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
 
     /** All candidates sorted best first. Other scales win only when they clearly fit better. */
-    fun rank(chroma: DoubleArray): List<KeyResult> {
+    fun rank(chroma: DoubleArray, allowOther: Boolean = true): List<KeyResult> {
         if (chroma.sum() <= 1e-9) return emptyList()
         val kk = ArrayList<KeyResult>(24)
         for (t in 0 until 12) {
@@ -239,6 +239,7 @@ object KeyDetector {
         var bestPlain = -1.0
         var bestOther: KeyResult? = null
         var bestOtherGain = 0.0
+        if (!allowOther) return kk
         for (type in ScaleType.values()) {
             val margin = type.margin ?: continue
             for (t in 0 until 12) {
@@ -298,12 +299,46 @@ object ChordDetector {
      * weight to chords whose root is the bass note; [keyPrior] favours chords of the key.
      */
     fun score(chord: Chord, chroma: DoubleArray, norm: Double, bassPc: Int, diatonic: Set<Chord>, keyPrior: Double): Double {
-        var dot = 0.0
-        for (iv in chord.quality.intervals) dot += chroma[(chord.root + iv) % 12]
-        var s = dot / (norm * sqrt(chord.quality.intervals.size.toDouble())) * chord.quality.bias
+        val h = Tuning.HARM
+        var s: Double
+        if (h <= 0) {
+            // Root counts extra (it is usually doubled and in the bass); notes outside the
+            // chord can count against it (OUTSIDE > 0), so a loud melody note doesn't win.
+            val rw = Tuning.ROOT_W
+            var dot = chroma[chord.root] * rw
+            var inside = chroma[chord.root]
+            for (iv in chord.quality.intervals) if (iv != 0) { val v = chroma[(chord.root + iv) % 12]; dot += v; inside += v }
+            val n = chord.quality.intervals.size
+            s = dot / (norm * sqrt(rw * rw + n - 1)) * chord.quality.bias
+            if (Tuning.OUTSIDE > 0) {
+                var total = 0.0
+                for (v in chroma) total += v
+                if (total > 0) s -= Tuning.OUTSIDE * (total - inside) / total
+            }
+        } else {
+            val t = template(chord.quality, h)
+            var dot = 0.0
+            for (i in 0 until 12) dot += chroma[(chord.root + i) % 12] * t[i]
+            s = dot / norm * chord.quality.bias
+        }
         if (chord in diatonic) s *= keyPrior
-        if (bassPc == chord.root) s *= 1.12
+        if (bassPc == chord.root) s *= Tuning.BASS_BONUS
         return s
+    }
+
+    private val templates = HashMap<Pair<Quality, Double>, DoubleArray>()
+
+    /** Chord template that also expects each note's 3rd and 5th overtones (a fifth and a third above). */
+    private fun template(q: Quality, h: Double): DoubleArray = templates.getOrPut(q to h) {
+        val t = DoubleArray(12)
+        for (iv in q.intervals) {
+            t[iv % 12] += 1.0 + h + h * h * h
+            t[(iv + 7) % 12] += h * h
+            t[(iv + 4) % 12] += h * h * h * h
+        }
+        val n = sqrt(t.sumOf { it * it })
+        for (i in 0 until 12) t[i] /= n
+        t
     }
 
     fun best(chroma: DoubleArray, bass: DoubleArray?, key: Key?, keyPrior: Double = 1.04): ChordResult? {
@@ -338,7 +373,7 @@ object ChordDetector {
         for (i in 0 until 12) if (bass[i] > bv) { bv = bass[i]; bi = i }
         // Only trust a clearly dominant bass note
         val total = bass.sum()
-        return if (total > 0 && bv / total > 0.30) bi else -1
+        return if (total > 0 && bv / total > Tuning.BASS_DOMINANCE) bi else -1
     }
 }
 

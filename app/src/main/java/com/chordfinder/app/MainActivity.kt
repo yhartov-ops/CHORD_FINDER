@@ -97,6 +97,7 @@ class MainActivity : Activity() {
         val theme = Theme.values().firstOrNull { it.name == prefs.getString("theme", null) } ?: Theme.NIGHT
         Palette.apply(theme)
         tracker.stability = Stability.values().firstOrNull { it.name == prefs.getString("stability", null) } ?: Stability.SONG
+        tracker.autoOtherScales = prefs.getBoolean("autoOther", false)
         if (Palette.light) {
             var flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             if (android.os.Build.VERSION.SDK_INT >= 26) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -229,6 +230,31 @@ class MainActivity : Activity() {
     )
 
     private fun openSettings() {
+        val auto = tracker.autoOtherScales
+        val items = arrayOf(
+            "ערכת צבעים…",
+            "זיהוי אוטומטי של מקאמים ומודוסים: " + if (auto) "פועל" else "כבוי"
+        )
+        dialog()
+            .setTitle("הגדרות")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> chooseTheme()
+                    1 -> {
+                        tracker.autoOtherScales = !auto
+                        prefs.edit().putBoolean("autoOther", !auto).apply()
+                        Toast.makeText(this,
+                            if (!auto) "הזיהוי האוטומטי יכלול גם מקאמים ומודוסים"
+                            else "הזיהוי האוטומטי יבחר רק בין מז'ור למינור. מקאמים זמינים בבחירה ידנית.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton("סגור", null)
+            .show()
+    }
+
+    private fun chooseTheme() {
         val themes = Theme.values()
         val current = Theme.values().indexOfFirst { it.name == prefs.getString("theme", null) }.coerceAtLeast(0)
         dialog()
