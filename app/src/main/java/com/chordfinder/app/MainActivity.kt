@@ -129,6 +129,13 @@ class MainActivity : Activity() {
         refresh()
     }
 
+    @Deprecated("Activity results for backup and restore")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        recordPage.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onPause() {
         super.onPause()
         recordPage.pause()

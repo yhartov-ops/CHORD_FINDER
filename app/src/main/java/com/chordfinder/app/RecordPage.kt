@@ -2,6 +2,10 @@ package com.chordfinder.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.text.Editable
+import android.text.TextWatcher
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -86,6 +90,8 @@ class RecordPage(
     private val saveButton: Button
     private val deleteAudioButton: Button
     private val savedBox: LinearLayout
+    private val searchInput: EditText
+    private var query = ""
     private val timelineChips = ArrayList<TextView>()
     private var highlighted = -1
 
@@ -191,6 +197,25 @@ class RecordPage(
         // Saved sheets
         val saved = panel()
         saved.addView(text("דפי אקורדים שמורים", 13f, Palette.MUTED))
+        searchInput = EditText(act).apply {
+            hint = "🔍  חיפוש לפי שם, סולם או אקורד"
+            setHintTextColor(Palette.MUTED)
+            setTextColor(Palette.TEXT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setSingleLine(true)
+            background = rounded(Palette.SURFACE_2, 12)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(e: Editable?) { query = e?.toString()?.trim() ?: ""; refreshSaved() }
+            })
+        }
+        saved.addView(searchInput, LinearLayout.LayoutParams(MATCH_PARENT, dp(46)).apply { topMargin = dp(8) })
+        val backupRow = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
+        backupRow.addView(button("גיבוי") { backup() }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        backupRow.addView(button("שחזור מגיבוי") { restore() }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        saved.addView(backupRow, lp(8))
         savedBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
         saved.addView(savedBox, lp(8))
         view.addView(saved, lp())
@@ -455,11 +480,14 @@ class RecordPage(
 
     private fun refreshSaved() {
         savedBox.removeAllViews()
-        val list = store.list()
-        if (list.isEmpty()) {
+        val all = store.list()
+        if (all.isEmpty()) {
             savedBox.addView(text("עדיין אין דפים שמורים. אחרי ניתוח, לחץ \"שמור דף אקורדים\".", 14f, Palette.MUTED))
             return
         }
+        val list = if (query.isEmpty()) all else all.filter { matches(it, query) }
+        savedBox.addView(text(if (query.isEmpty()) "${all.size} שירים" else "נמצאו ${list.size} מתוך ${all.size}", 12f, Palette.MUTED),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
         val df = SimpleDateFormat("d/M/yy", Locale.getDefault())
         for (s in list) {
             val sp = s.analysis.mainKey?.spelling ?: Spelling.NEUTRAL
@@ -476,7 +504,96 @@ class RecordPage(
             row.addView(text(top, 14f, Palette.TEXT).apply { textDirection = View.TEXT_DIRECTION_LTR; gravity = Gravity.START })
             savedBox.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
         }
-        savedBox.addView(text("לחיצה ארוכה על דף: שינוי שם או מחיקה", 12f, Palette.MUTED))
+        savedBox.addView(text("לחיצה ארוכה על דף: שינוי שם, שיתוף או מחיקה", 12f, Palette.MUTED))
+    }
+
+    /** Search by name (any part, any case), by key ("D מינור", "Dm") or by a chord in the song ("Bb", "F#m"). */
+    private fun matches(sh: SheetStore.Sheet, q: String): Boolean {
+        val ql = q.lowercase()
+        if (sh.name.lowercase().contains(ql)) return true
+        val key = sh.analysis.mainKey
+        if (key != null && (key.name().lowercase().contains(ql) || (key.spelling.name(key.tonic) + if (key.type == ScaleType.MINOR) "m" else "").equals(q, ignoreCase = true))) return true
+        val c = ChordParser.parse(q) ?: return false
+        return sh.analysis.chords.any { it.chord.root == c.root && it.chord.quality == c.quality }
+    }
+
+    // ---------- Backup ----------
+
+    private fun backup() {
+        if (store.list().isEmpty()) {
+            Toast.makeText(act, "אין עדיין דפים לגבות", Toast.LENGTH_SHORT).show()
+            return
+        }
+        makeDialog()
+            .setTitle("גיבוי דפי האקורדים")
+            .setItems(arrayOf("שמור קובץ בטלפון או ב-Google Drive", "שלח (WhatsApp, מייל, Drive…)")) { _, which ->
+                when (which) {
+                    0 -> act.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TITLE, "גיבוי-אקורדים-" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + ".txt")
+                    }, REQ_BACKUP)
+                    1 -> shareBackupFile()
+                }
+            }
+            .show()
+    }
+
+    private fun shareBackupFile() {
+        // Sent as text; the receiving app (Drive, WhatsApp, Gmail) stores it as a file or message
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "גיבוי דפי אקורדים")
+            putExtra(Intent.EXTRA_TEXT, store.exportAll())
+        }
+        act.startActivity(Intent.createChooser(send, "שליחת הגיבוי"))
+    }
+
+    private fun restore() {
+        act.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/octet-stream"))
+        }, REQ_RESTORE)
+    }
+
+    /** Forwarded from the activity. */
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != REQ_BACKUP && requestCode != REQ_RESTORE) return false
+        val uri: Uri = data?.data ?: return true
+        if (resultCode != Activity.RESULT_OK) return true
+        try {
+            if (requestCode == REQ_BACKUP) {
+                act.contentResolver.openOutputStream(uri, "wt")?.use { it.write(store.exportAll().toByteArray(Charsets.UTF_8)) }
+                Toast.makeText(act, "הגיבוי נשמר (${store.list().size} שירים)", Toast.LENGTH_LONG).show()
+            } else {
+                val text = act.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+                val r = store.importAll(text)
+                if (r == null) {
+                    Toast.makeText(act, "זה לא קובץ גיבוי של מזהה האקורדים", Toast.LENGTH_LONG).show()
+                } else {
+                    refreshSaved()
+                    Toast.makeText(act, "שוחזרו ${r.first} שירים" + if (r.second > 0) " (${r.second} כבר היו קיימים)" else "", Toast.LENGTH_LONG).show()
+                }
+            }
+        } catch (e: Exception) {
+            Toast.makeText(act, "לא הצלחתי לגשת לקובץ", Toast.LENGTH_LONG).show()
+        }
+        return true
+    }
+
+    private fun shareSheet(sh: SheetStore.Sheet) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, sh.name)
+            putExtra(Intent.EXTRA_TEXT, store.readable(sh))
+        }
+        act.startActivity(Intent.createChooser(send, "שיתוף דף אקורדים"))
+    }
+
+    companion object {
+        const val REQ_BACKUP = 41
+        const val REQ_RESTORE = 42
     }
 
     private fun openSheet(s: SheetStore.Sheet) {
@@ -503,7 +620,7 @@ class RecordPage(
     private fun sheetMenu(s: SheetStore.Sheet) {
         makeDialog()
             .setTitle(s.name)
-            .setItems(arrayOf("שינוי שם", "מחיקה")) { _, which ->
+            .setItems(arrayOf("שינוי שם", "שיתוף כטקסט", "מחיקה")) { _, which ->
                 when (which) {
                     0 -> {
                         val input = EditText(act).apply { setText(s.name); setSingleLine(true); setPadding(dp(20), dp(12), dp(20), dp(12)) }
@@ -515,7 +632,8 @@ class RecordPage(
                             }
                             .setNegativeButton("ביטול", null).show()
                     }
-                    1 -> makeDialog().setTitle("למחוק את \"${s.name}\"?")
+                    1 -> shareSheet(s)
+                    2 -> makeDialog().setTitle("למחוק את \"${s.name}\"?")
                         .setPositiveButton("מחק") { _, _ ->
                             store.delete(s)
                             if (savedSheet?.file == s.file) { savedSheet = null; if (!hasAudio) { analysis = null; resultPanel.visibility = View.GONE } }

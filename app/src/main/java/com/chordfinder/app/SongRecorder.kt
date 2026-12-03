@@ -198,6 +198,54 @@ class SheetStore(context: Context) {
         s.file.delete()
     }
 
+    /** All sheets in one text file, for backing up to Drive, WhatsApp, email or the phone. */
+    fun exportAll(): String = buildString {
+        append(BACKUP_HEADER).append('\n')
+        for (sh in list()) {
+            append(SEP).append(sh.created).append('\n')
+            append(sh.name).append('\n')
+            append(sh.analysis.serialize().trim()).append('\n')
+        }
+    }
+
+    /** Adds the sheets from a backup. Sheets already here are skipped. Returns (added, skipped), or null if the file isn't a backup. */
+    fun importAll(text: String): Pair<Int, Int>? {
+        if (!text.trimStart().startsWith(BACKUP_HEADER)) return null
+        var added = 0
+        var skipped = 0
+        val existing = list()
+        for (part in text.split(SEP).drop(1)) {
+            val lines = part.trim('\n', '\r').lines()
+            if (lines.size < 3) continue
+            val created = lines[0].trim().toLongOrNull() ?: continue
+            val name = lines[1].trim()
+            val body = lines.drop(2).joinToString("\n")
+            val a = SongAnalysis.parse(body) ?: continue
+            if (existing.any { it.created == created || (it.name == name && it.analysis.serialize() == a.serialize()) }) { skipped++; continue }
+            var f = File(dir, "$created.txt")
+            var c = created
+            while (f.exists()) { c++; f = File(dir, "$c.txt") }
+            f.writeText(clean(name) + "\n" + a.serialize())
+            added++
+        }
+        return added to skipped
+    }
+
+    /** Readable chord chart for sharing. */
+    fun readable(sh: Sheet): String = buildString {
+        val a = sh.analysis
+        val sp = a.mainKey?.spelling ?: Spelling.NEUTRAL
+        append(sh.name).append('\n')
+        a.mainKey?.let { append("סולם: ").append(it.name()).append('\n') }
+        append("אקורדים: ").append(a.chordSummary().joinToString("  ") { it.first.name(sp) }).append("\n\n")
+        a.chords.chunked(4).forEach { row ->
+            append("\u200E")
+            append(row.joinToString("   ") { "%d:%02d %s".format(it.start.toInt() / 60, it.start.toInt() % 60, it.chord.name(sp)) })
+            append('\n')
+        }
+        append("\n— מזהה אקורדים")
+    }
+
     private fun load(f: File): Sheet? = try {
         val text = f.readText()
         val nl = text.indexOf('\n')
@@ -210,4 +258,9 @@ class SheetStore(context: Context) {
     }
 
     private fun clean(s: String) = s.replace('\n', ' ').trim().ifEmpty { "שיר ללא שם" }.take(80)
+
+    companion object {
+        const val BACKUP_HEADER = "ChordFinder backup v1"
+        const val SEP = "#### SHEET "
+    }
 }
