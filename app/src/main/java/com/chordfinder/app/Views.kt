@@ -133,18 +133,19 @@ class GuitarView(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        setMeasuredDimension(w, (w * 1.3f).toInt())
+        setMeasuredDimension(w, (w * 1.28f).toInt())
     }
 
     override fun onDraw(canvas: Canvas) {
         val v = voicing ?: return
         val w = width.toFloat()
-        val gridW = w * 0.7f
-        val left = w * 0.2f
+        // Room on the left for the fret-number tag
+        val left = w * 0.25f
+        val gridW = w * 0.62f
         val sx = gridW / 5f
         val fy = sx * 1.25f
         val gridH = fy * 5f
-        val top = fy * 0.9f
+        val top = fy * 0.95f
         val fretted = v.frets.filter { it > 0 }
         val maxF = fretted.maxOrNull() ?: 0
         val start = if (maxF <= 5) 1 else fretted.min()
@@ -156,12 +157,23 @@ class GuitarView(context: Context) : View(context) {
             fill.color = Palette.TEXT
             canvas.drawRect(left - context.dp(1f), top - context.dp(5f), left + gridW + context.dp(1f), top, fill)
         } else {
-            text.textSize = maxOf(fy * 0.5f, context.dp(10f))
-            text.textAlign = Paint.Align.RIGHT
-            text.color = Palette.MUTED
-            canvas.drawText("$start", left - context.dp(5f), top + fy * 0.65f, text)
+            // Clear fret-number tag beside the first fret row: where the hand goes
+            val tagR = RectF(context.dp(1f), top + fy * 0.08f, left - minOf(sx, fy) * 0.34f - context.dp(3f), top + fy * 0.92f)
+            fill.color = Palette.AMBER
+            canvas.drawRoundRect(tagR, context.dp(5f), context.dp(5f), fill)
+            text.color = Palette.BG
+            text.typeface = Typeface.DEFAULT_BOLD
+            text.textSize = minOf(fy * 0.66f, tagR.width() * 0.62f).coerceAtLeast(context.dp(11f))
+            val fm = text.fontMetrics
+            canvas.drawText("$start", tagR.centerX(), tagR.centerY() - (fm.ascent + fm.descent) / 2, text)
+            text.typeface = Typeface.DEFAULT
             text.color = Palette.TEXT
-            text.textAlign = Paint.Align.CENTER
+            // Thick line marks the first fret shown (not the nut)
+            line.strokeWidth = context.dp(2.5f)
+            line.color = Palette.AMBER
+            canvas.drawLine(left, top, left + gridW, top, line)
+            line.color = Palette.MUTED
+            line.strokeWidth = context.dp(1.5f)
         }
 
         val dotR = minOf(sx, fy) * 0.34f
@@ -174,7 +186,7 @@ class GuitarView(context: Context) : View(context) {
             )
         }
 
-        text.textSize = maxOf(fy * 0.42f, context.dp(9f))
+        text.textSize = maxOf(fy * 0.4f, context.dp(8.5f))
         for (s in 0 until 6) {
             val x = left + s * sx
             val f = v.frets[s]
@@ -196,6 +208,14 @@ class GuitarView(context: Context) : View(context) {
                 text.color = if (pc == rootPc) Palette.AMBER else Palette.MUTED
                 canvas.drawText(spelling.name(pc), x, top + gridH + fy * 0.62f, text)
             }
+        }
+        // Caption under the diagram
+        if (start > 1) {
+            text.color = Palette.AMBER
+            text.typeface = Typeface.DEFAULT_BOLD
+            text.textSize = maxOf(fy * 0.46f, context.dp(11f))
+            canvas.drawText("שריג $start", left + gridW / 2, top + gridH + fy * 1.42f, text)
+            text.typeface = Typeface.DEFAULT
         }
         text.color = Palette.TEXT
     }

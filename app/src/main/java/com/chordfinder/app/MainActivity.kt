@@ -418,7 +418,7 @@ class MainActivity : Activity() {
         player.play { SynthMath.scale(key) }
     }
 
-    private fun playGuitar(v: GuitarVoicing) = player.play { SynthMath.strum(v) }
+    private fun playGuitar(v: GuitarVoicing) = player.play { SynthMath.guitarChord(v) }
 
     private fun playPianoChord(c: Chord) = player.play { SynthMath.pianoChord(c) }
 
@@ -650,11 +650,7 @@ class MainActivity : Activity() {
         analyzerPage = root
         outer.addView(root, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
         tunerPage = TunerPage(this) { midi ->
-            player.play {
-                val out = FloatArray(SynthMath.SR * 3)
-                SynthMath.pluck(out, 0, midi.toDouble(), 3.0, 0.6)
-                out
-            }
+            player.play { SynthMath.guitarNote(midi) }
         }
         outer.addView(tunerPage.view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
         recordPage = RecordPage(
