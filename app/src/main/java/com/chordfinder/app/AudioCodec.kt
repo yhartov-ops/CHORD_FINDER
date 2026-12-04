@@ -181,3 +181,113 @@ object Progressions {
         return seq.take(max)
     }
 }
+
+/** Everything the app learns from a take: chords as played, and tempo with the beat grid. */
+class TakeResult(val analysis: SongAnalysis, val tempo: Tempo?)
+
+/**
+ * Work on recorded takes: analyse them, and cut bar-aligned clips for "continue from here".
+ * The decoded audio of the last few takes used is kept in the cache folder (not with the songs).
+ */
+object TakeAudio {
+    private val rates = HashMap<String, Int>()
+
+    private fun decoded(take: File, cacheDir: File, progress: (Double) -> Unit): TakeDecoder.Pcm {
+        val key = take.parentFile?.name + "_" + take.name
+        val f = File(cacheDir, "dec_$key.pcm")
+        val r = rates[key]
+        if (f.exists() && r != null && f.lastModified() >= take.lastModified()) return TakeDecoder.Pcm(f, r)
+        // Keep at most a few decoded takes around
+        (cacheDir.listFiles() ?: emptyArray()).filter { it.name.startsWith("dec_") }.sortedBy { it.lastModified() }
+            .dropLast(2).forEach { it.delete() }
+        val pcm = TakeDecoder.decode(take, f, progress)
+        rates[key] = pcm.rate
+        return pcm
+    }
+
+    fun analyze(take: File, cacheDir: File, allowOther: Boolean, progress: (Double) -> Unit): TakeResult {
+        val pcm = decoded(take, cacheDir) { progress(it * 0.4) }
+        val a = SongRecorder.analyzePcm(pcm.file, 0, pcm.rate, allowOther) { progress(0.4 + it * 0.5) }
+        val t = TempoDetector.fromPcm(pcm.file, 0, pcm.rate, a.chords.map { it.start })
+        progress(1.0)
+        return TakeResult(a, t)
+    }
+
+    /** Samples between [start] and [end] seconds, at 44.1 kHz, with a short fade-out tail. */
+    fun clip(take: File, cacheDir: File, start: Double, end: Double): FloatArray {
+        val pcm = decoded(take, cacheDir) {}
+        val rate = pcm.rate
+        val tail = 0.15
+        val from = (start * rate).toLong().coerceAtLeast(0)
+        val count = ((end + tail - start) * rate).toInt().coerceAtLeast(1)
+        val raw = FloatArray(count)
+        java.io.RandomAccessFile(pcm.file, "r").use { r ->
+            val bytes = ByteArray(count * 2)
+            r.seek(from * 2)
+            val got = r.read(bytes).coerceAtLeast(0)
+            for (i in 0 until got / 2) raw[i] = ((bytes[2 * i + 1].toInt() shl 8) or (bytes[2 * i].toInt() and 0xff)).toShort() / 32768f
+        }
+        val x = if (rate == SynthMath.SR) raw else Continuation.resample(raw, rate, SynthMath.SR)
+        // Fade out over the tail, so the recording hands over to the idea smoothly
+        val fadeStart = ((end - start) * SynthMath.SR).toInt()
+        for (i in fadeStart until x.size) x[i] *= (1f - (i - fadeStart).toFloat() / (x.size - fadeStart)).coerceAtLeast(0f)
+        return x
+    }
+}
+
+/** Builds "the end of your recording, then the idea", aligned on the bar. Plain math, testable. */
+object Continuation {
+    /**
+     * The tempo to use: the song's tempo if it is the take's tempo doubled or halved (the user
+     * pressed x2 or ÷2), otherwise the take's own; the continuation must follow the recording.
+     */
+    fun effectiveBpm(takeBpm: Double, songBpm: Double): Double {
+        if (takeBpm <= 0) return songBpm
+        val r = Math.log(songBpm / takeBpm) / Math.log(2.0)
+        val k = Math.round(r)
+        return if (Math.abs(r - k) < 0.1) takeBpm * Math.pow(2.0, k.toDouble()) else takeBpm
+    }
+
+    /** Clip of the last [bars] whole bars: (start, end) in seconds; end is a bar line. */
+    fun window(duration: Double, bpm: Double, firstBeat: Double, chordStarts: List<Double>, bars: Int = 2): Pair<Double, Double> {
+        val beat = 60.0 / bpm
+        val bar = 4 * beat
+        val down = TempoDetector.firstDownbeat(Tempo(bpm, firstBeat, 1.0), chordStarts)
+        var end = down + Math.floor((duration - 0.05 - down) / bar) * bar
+        if (end < bar || end > duration) end = duration
+        val start = (end - bars * bar).coerceAtLeast(0.0)
+        return start to end
+    }
+
+    /** Mixes the clip and [rounds] of the idea; the idea's first beat lands on the clip's end. */
+    fun mix(clip: FloatArray, clipEndSamples: Int, ideaLoop: FloatArray, rounds: Int = 2, ideaLead: Int = (0.012 * SynthMath.SR).toInt()): FloatArray {
+        val ideaStart = (clipEndSamples - ideaLead).coerceAtLeast(0)
+        val out = FloatArray(ideaStart + ideaLoop.size * rounds + SynthMath.SR / 2)
+        // Match loudness: recording and idea at a similar level
+        fun rms(x: FloatArray, n: Int = x.size): Double { var s = 0.0; for (i in 0 until n) s += x[i] * x[i]; return Math.sqrt(s / n.coerceAtLeast(1)) }
+        val gClip = (0.18 / rms(clip, clipEndSamples.coerceIn(1, clip.size)).coerceAtLeast(1e-4)).coerceAtMost(8.0)
+        val gIdea = 0.18 / rms(ideaLoop).coerceAtLeast(1e-4)
+        for (i in clip.indices) if (i < out.size) out[i] += (clip[i] * gClip).toFloat()
+        for (r in 0 until rounds) for (i in ideaLoop.indices) {
+            val o = ideaStart + r * ideaLoop.size + i
+            if (o < out.size) out[o] += (ideaLoop[i] * gIdea).toFloat()
+        }
+        var peak = 0f
+        for (v in out) if (Math.abs(v) > peak) peak = Math.abs(v)
+        if (peak > 0.95f) { val g = 0.95f / peak; for (i in out.indices) out[i] *= g }
+        return out
+    }
+
+    fun resample(x: FloatArray, from: Int, to: Int): FloatArray {
+        val n = (x.size.toLong() * to / from).toInt()
+        val out = FloatArray(n)
+        val step = from.toDouble() / to
+        for (i in 0 until n) {
+            val p = i * step
+            val j = p.toInt()
+            val f = (p - j).toFloat()
+            out[i] = if (j + 1 < x.size) x[j] * (1 - f) + x[j + 1] * f else x[minOf(j, x.size - 1)]
+        }
+        return out
+    }
+}

@@ -237,8 +237,8 @@ object SynthMath {
      * Guitar: strum pattern D . D U . U D U with a bass note on beat 1. Piano: chord on 1 and 3.
      * The ringing tail of the last bar is folded back onto the start so the loop has no gap.
      */
-    fun progressionLoop(chords: List<Chord>, bpm: Int, piano: Boolean): FloatArray {
-        val beat = 60.0 / bpm.coerceIn(40, 220)
+    fun progressionLoop(chords: List<Chord>, bpm: Double, piano: Boolean): FloatArray {
+        val beat = 60.0 / bpm.coerceIn(40.0, 220.0)
         val bar = (4 * beat * SR).toInt()
         val len = bar * chords.size
         val tail = (2.0 * SR).toInt()

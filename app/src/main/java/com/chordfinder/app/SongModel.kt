@@ -10,13 +10,25 @@ enum class SectionKind(val hebrew: String) {
 }
 
 class Section(val kind: SectionKind) {
+    /** The progression used for ideas and loops (from the main take, or entered by hand). */
     val chords = ArrayList<Chord>()
     /** Lyrics or notes. */
     var text = ""
+    /** File name of the take chosen as this section's main version. */
+    var mainTake: String? = null
 }
 
-/** A recorded take, stored compressed (HE-AAC .m4a) inside the song's folder. */
-class Take(val fileName: String, var name: String, val created: Long, var seconds: Double, var section: SectionKind?)
+/**
+ * A recorded take, stored compressed (HE-AAC .m4a) inside the song's folder. Once analysed it
+ * keeps the chords as played (with timing) and the tempo and beat position.
+ */
+class Take(val fileName: String, var name: String, val created: Long, var seconds: Double, var section: SectionKind?) {
+    var analysis: SongAnalysis? = null
+    var bpm = 0.0
+    /** Time of the first beat (s); with [bpm] this gives the beat grid. */
+    var firstBeat = 0.0
+    val analysed: Boolean get() = analysis != null
+}
 
 class Song(val id: String) {
     var name = "שיר חדש"
@@ -26,10 +38,20 @@ class Song(val id: String) {
     var created = System.currentTimeMillis()
     var updated = created
     var instrument = 0  // 0 = guitar, 1 = piano, for playing progressions
+    /** The user set the tempo by hand; recordings no longer change it. */
+    var bpmManual = false
     val sections = SectionKind.values().map { Section(it) }
     val takes = ArrayList<Take>()
 
     fun section(k: SectionKind) = sections.first { it.kind == k }
+
+    fun takesOf(k: SectionKind?) = takes.filter { it.section == k }.sortedByDescending { it.created }
+
+    fun mainTake(k: SectionKind): Take? {
+        val sec = section(k)
+        return takes.firstOrNull { it.section == k && it.fileName == sec.mainTake }
+            ?: takesOf(k).firstOrNull()?.also { sec.mainTake = it.fileName }
+    }
 
     /** The song's key: the user's choice, or the key that best fits all its chords. */
     val key: Key? get() = manualKey ?: SongKeys.infer(sections.flatMap { it.chords }, section(SectionKind.VERSE).chords.firstOrNull())
@@ -44,14 +66,19 @@ class Song(val id: String) {
         append("created=").append(created).append('\n')
         append("updated=").append(updated).append('\n')
         append("instrument=").append(instrument).append('\n')
+        append("bpmManual=").append(if (bpmManual) 1 else 0).append('\n')
         for (s in sections) {
             append("sec=").append(s.kind.name).append('|')
             append(s.chords.joinToString(",") { "${it.root}:${it.quality.name}" }).append('|')
-            append(esc(s.text)).append('\n')
+            append(esc(s.text)).append('|')
+            append(esc(s.mainTake ?: "")).append('\n')
         }
         for (t in takes) {
             append("take=").append(esc(t.fileName)).append('|').append(esc(t.name)).append('|').append(t.created).append('|')
-                .append("%.2f".format(java.util.Locale.US, t.seconds)).append('|').append(t.section?.name ?: "-").append('\n')
+                .append("%.2f".format(java.util.Locale.US, t.seconds)).append('|').append(t.section?.name ?: "-").append('|')
+                .append("%.3f".format(java.util.Locale.US, t.bpm)).append('|')
+                .append("%.4f".format(java.util.Locale.US, t.firstBeat)).append('|')
+                .append(esc(t.analysis?.serialize() ?: "")).append('\n')
         }
     }
 
@@ -72,6 +99,7 @@ class Song(val id: String) {
                     "created" -> s.created = v.toLong()
                     "updated" -> s.updated = v.toLong()
                     "instrument" -> s.instrument = v.toInt()
+                    "bpmManual" -> s.bpmManual = v == "1"
                     "sec" -> {
                         val p = splitTop(v)
                         val sec = s.section(SectionKind.valueOf(p[0]))
@@ -81,11 +109,17 @@ class Song(val id: String) {
                             sec.chords.add(Chord(r.toInt(), Quality.valueOf(q)))
                         }
                         sec.text = unesc(p.getOrElse(2) { "" })
+                        sec.mainTake = unesc(p.getOrElse(3) { "" }).ifEmpty { null }
                     }
                     "take" -> {
                         val p = splitTop(v)
-                        s.takes.add(Take(unesc(p[0]), unesc(p[1]), p[2].toLong(), p[3].toDouble(),
-                            if (p[4] == "-") null else SectionKind.valueOf(p[4])))
+                        val t = Take(unesc(p[0]), unesc(p[1]), p[2].toLong(), p[3].toDouble(),
+                            if (p[4] == "-") null else SectionKind.valueOf(p[4]))
+                        t.bpm = p.getOrElse(5) { "0" }.toDoubleOrNull() ?: 0.0
+                        t.firstBeat = p.getOrElse(6) { "0" }.toDoubleOrNull() ?: 0.0
+                        val an = unesc(p.getOrElse(7) { "" })
+                        if (an.isNotEmpty()) t.analysis = SongAnalysis.parse(an)
+                        s.takes.add(t)
                     }
                 }
             }
