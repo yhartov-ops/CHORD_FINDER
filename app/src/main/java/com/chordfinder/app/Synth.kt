@@ -232,6 +232,57 @@ object SynthMath {
         return normalize(out)
     }
 
+    /**
+     * A progression as a seamless loop, one bar (4 beats) per chord at [bpm].
+     * Guitar: strum pattern D . D U . U D U with a bass note on beat 1. Piano: chord on 1 and 3.
+     * The ringing tail of the last bar is folded back onto the start so the loop has no gap.
+     */
+    fun progressionLoop(chords: List<Chord>, bpm: Int, piano: Boolean): FloatArray {
+        val beat = 60.0 / bpm.coerceIn(40, 220)
+        val bar = (4 * beat * SR).toInt()
+        val len = bar * chords.size
+        val tail = (2.0 * SR).toInt()
+        val out = FloatArray(len + tail)
+        val eighth = beat / 2
+        val pattern = intArrayOf(1, 0, 1, -1, 0, -1, 1, -1)  // 1 = down, -1 = up, 0 = rest
+        // Events start a few ms in, so the loop point falls in ringing sound, not on an attack
+        val lead = (0.012 * SR).toInt()
+        chords.forEachIndexed { ci, ch ->
+            val t0 = ci * bar + lead
+            val bassMidi = 40 + ((ch.root - 4 + 12) % 12)  // root on the low E-string range
+            if (piano) {
+                val base = 48 + ch.root
+                for (b in listOf(0, 2)) {
+                    val at = t0 + (b * beat * SR).toInt()
+                    val vel = if (b == 0) 0.22 else 0.15
+                    piano(out, at, (bassMidi - 12 + if (bassMidi - 12 < 28) 12 else 0).toDouble(), beat * 2.2, vel + 0.05)
+                    for (iv in ch.quality.intervals) piano(out, at, (base + iv).toDouble(), beat * 2.1, vel)
+                }
+            } else {
+                val v = GuitarChords.voicings(ch, 1).firstOrNull() ?: return@forEachIndexed
+                val strings = (0 until 6).filter { v.frets[it] >= 0 }
+                acoustic(out, t0, (bassMidi - 12 + if (bassMidi - 12 < 28) 12 else 0).toDouble(), 4 * beat, 0.35, seed = 999L + ci)
+                for ((k, dir) in pattern.withIndex()) {
+                    if (dir == 0) continue
+                    val at = t0 + (k * eighth * SR).toInt()
+                    val ring = eighth * 2.2
+                    val accent = when (k) { 0 -> 0.42; 2, 6 -> 0.34; else -> 0.22 }
+                    val order = if (dir > 0) strings else strings.filter { it >= 2 }.reversed()
+                    var off = 0
+                    for ((j, s) in order.withIndex()) {
+                        acoustic(out, at + off, (OPEN_MIDI[s] + v.frets[s]).toDouble(), ring, accent, seed = (ci * 100 + k * 10 + j).toLong())
+                        off += (0.012 * SR).toInt()
+                    }
+                }
+            }
+        }
+        val shaped = if (piano) out else body(out)
+        val loop = FloatArray(len)
+        for (i in 0 until len) loop[i] = shaped[i]
+        for (i in 0 until tail) if (i < len) loop[i] += shaped[len + i]
+        return normalize(loop)
+    }
+
     val OPEN_MIDI = intArrayOf(40, 45, 50, 55, 59, 64)
 
     /** Guitar tone settings (tested for clarity: the chord notes stand out over the overtones). */

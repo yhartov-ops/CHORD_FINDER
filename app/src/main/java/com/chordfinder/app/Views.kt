@@ -24,6 +24,8 @@ enum class Theme(
 object Palette {
     var BG = 0; var SURFACE = 0; var SURFACE_2 = 0; var TEXT = 0; var MUTED = 0; var AMBER = 0; var TEAL = 0
     var light = false
+    /** "My songs" has its own violet, so it is never mistaken for the analysis screens. */
+    var SONG = 0; var SONG_BG = 0; var SONG_SURFACE = 0; var SONG_SURFACE_2 = 0; var ON_SONG = 0
     val IVORY = Color.parseColor("#F6F3EA")
     val EBONY = Color.parseColor("#1A1A22")
 
@@ -38,7 +40,17 @@ object Palette {
         AMBER = Color.parseColor(t.amber)
         TEAL = Color.parseColor(t.teal)
         light = t.light
+        SONG = Color.parseColor(if (light) "#7C3AED" else "#B794F6")
+        ON_SONG = if (light) Color.WHITE else Color.parseColor("#1B1035")
+        SONG_BG = mix(BG, SONG, if (light) 0.07f else 0.10f)
+        SONG_SURFACE = mix(SURFACE, SONG, if (light) 0.10f else 0.16f)
+        SONG_SURFACE_2 = mix(SURFACE_2, SONG, if (light) 0.18f else 0.26f)
     }
+
+    fun mix(a: Int, b: Int, t: Float): Int = Color.rgb(
+        (Color.red(a) * (1 - t) + Color.red(b) * t).toInt(),
+        (Color.green(a) * (1 - t) + Color.green(b) * t).toInt(),
+        (Color.blue(a) * (1 - t) + Color.blue(b) * t).toInt())
 }
 
 private fun Context.dp(v: Float) = v * resources.displayMetrics.density

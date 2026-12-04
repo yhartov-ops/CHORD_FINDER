@@ -48,6 +48,9 @@ class MainActivity : Activity() {
     private lateinit var tunerPage: TunerPage
     private lateinit var recordPage: RecordPage
     private lateinit var tabRecord: Button
+    private lateinit var songsPage: SongsPage
+    private lateinit var tabSongs: Button
+    private lateinit var rootScroll: ScrollView
     /** 0 = live chords, 1 = record & analyse, 2 = tuner */
     private var mode = 0
     private var pendingMic: (() -> Unit)? = null
@@ -133,12 +136,20 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        recordPage.onActivityResult(requestCode, resultCode, data)
+        if (!recordPage.onActivityResult(requestCode, resultCode, data)) songsPage.onActivityResult(requestCode, resultCode, data)
+    }
+
+    @Deprecated("Back from a song page returns to the song list")
+    override fun onBackPressed() {
+        if (mode == 3 && songsPage.handleBack()) return
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
     }
 
     override fun onPause() {
         super.onPause()
         recordPage.pause()
+        songsPage.pause()
         player.stop()
         if (capture.isRunning) capture.stop()
         analyzerListening = false
@@ -175,7 +186,7 @@ class MainActivity : Activity() {
     private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun setMode(m: Int) {
-        if (m != 1 && recordPage.isBusy) {
+        if ((m != 1 && recordPage.isBusy) || (m != 3 && songsPage.isBusy)) {
             Toast.makeText(this, "עצור קודם את ההקלטה", Toast.LENGTH_SHORT).show()
             return
         }
@@ -185,7 +196,11 @@ class MainActivity : Activity() {
         analyzerPage.visibility = if (m == 0) View.VISIBLE else View.GONE
         recordPage.view.visibility = if (m == 1) View.VISIBLE else View.GONE
         tunerPage.view.visibility = if (m == 2) View.VISIBLE else View.GONE
+        songsPage.view.visibility = if (m == 3) View.VISIBLE else View.GONE
+        rootScroll.setBackgroundColor(if (m == 3) Palette.SONG_BG else Palette.BG)
+        window.statusBarColor = if (m == 3) Palette.SONG_BG else Palette.BG
         if (m != 1) recordPage.pause()
+        if (m != 3) songsPage.pause() else songsPage.refreshList()
         if (m == 2) {
             player.stop()
             if (!hasMic()) {
@@ -636,14 +651,16 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(32))
         }
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tabAnalyzer = smallButton("האזנה חיה") { setMode(0) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f) }
-        tabRecord = smallButton("הקלטה וניתוח") { setMode(1) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f) }
-        tabTuner = smallButton("טיונר") { setMode(2) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f) }
-        tabs.addView(tabAnalyzer, LinearLayout.LayoutParams(0, dp(46), 1.1f).apply { marginEnd = dp(6) })
-        tabs.addView(tabRecord, LinearLayout.LayoutParams(0, dp(46), 1.3f).apply { marginEnd = dp(6) })
-        tabs.addView(tabTuner, LinearLayout.LayoutParams(0, dp(46), 0.8f))
-        tabs.addView(smallButton("⚙") { openSettings() }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) },
-            LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginStart = dp(8) })
+        tabAnalyzer = smallButton("האזנה") { setMode(0) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); setSingleLine(true) }
+        tabRecord = smallButton("ניתוח") { setMode(1) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); setSingleLine(true) }
+        tabSongs = smallButton("השירים שלי") { setMode(3) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); setSingleLine(true); typeface = Typeface.DEFAULT_BOLD }
+        tabTuner = smallButton("טיונר") { setMode(2) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); setSingleLine(true) }
+        tabs.addView(tabAnalyzer, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(4) })
+        tabs.addView(tabRecord, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(4) })
+        tabs.addView(tabSongs, LinearLayout.LayoutParams(0, dp(44), 1.45f).apply { marginEnd = dp(4) })
+        tabs.addView(tabTuner, LinearLayout.LayoutParams(0, dp(44), 1f))
+        tabs.addView(smallButton("⚙") { openSettings() }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f) },
+            LinearLayout.LayoutParams(dp(40), dp(44)).apply { marginStart = dp(4) })
         outer.addView(tabs)
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -677,6 +694,29 @@ class MainActivity : Activity() {
         )
         recordPage.view.visibility = View.GONE
         outer.addView(recordPage.view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
+        songsPage = SongsPage(
+            this,
+            player = player,
+            requestMic = { then ->
+                if (hasMic()) then() else {
+                    pendingMic = then
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_REC)
+                }
+            },
+            releaseMic = {
+                analyzerListening = false
+                capture.stop()
+                updateListenButton()
+            },
+            keepScreenOn = { on ->
+                if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            },
+            showChord = { c, sp -> showChordDialog(c, sp) },
+            makeDialog = { dialog() }
+        )
+        songsPage.view.visibility = View.GONE
+        outer.addView(songsPage.view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
 
         listenButton = Button(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
@@ -823,6 +863,7 @@ class MainActivity : Activity() {
             isFillViewport = true
             addView(outer, MATCH_PARENT, WRAP_CONTENT)
         }
+        rootScroll = scroll
         tabAnalyzer.post { setTabs() }
         return scroll
     }
@@ -832,6 +873,11 @@ class MainActivity : Activity() {
             b.background = pill(if (mode == i) Palette.AMBER else Palette.SURFACE_2)
             b.setTextColor(if (mode == i) Palette.BG else Palette.TEXT)
         }
+        // "My songs" always shows in violet, so it is never mistaken for the other screens
+        tabSongs.background = if (mode == 3) pill(Palette.SONG) else android.graphics.drawable.GradientDrawable().apply {
+            setColor(Palette.SURFACE_2); cornerRadius = dp(28).toFloat(); setStroke(dp(2), Palette.SONG)
+        }
+        tabSongs.setTextColor(if (mode == 3) Palette.ON_SONG else Palette.SONG)
         tunerPage.view.visibility = if (mode == 2) View.VISIBLE else View.GONE
     }
 

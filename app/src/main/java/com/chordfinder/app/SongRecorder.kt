@@ -123,14 +123,18 @@ class SongRecorder(
          * Reads the WAV file twice: first to measure the recording's tuning, then to build the
          * analysis frames with that tuning. Uses little memory, even for a long song.
          */
-        fun analyze(file: File, allowOtherScales: Boolean, progress: (Double) -> Unit): SongAnalysis {
-            val total = ((file.length() - 44) / 2).coerceAtLeast(1)
+        fun analyze(file: File, allowOtherScales: Boolean, progress: (Double) -> Unit): SongAnalysis =
+            analyzePcm(file, 44, SR, allowOtherScales, progress)
+
+        /** Mono 16-bit little-endian PCM after [header] bytes, at [rate] Hz. */
+        fun analyzePcm(file: File, header: Int, rate: Int, allowOtherScales: Boolean, progress: (Double) -> Unit): SongAnalysis {
+            val total = ((file.length() - header) / 2).coerceAtLeast(1)
             val size = AudioCapture.SIZE
             val hop = AudioCapture.HOP
 
             fun pass(ex: ChromaExtractor, every: Int, from: Double, span: Double, sink: ((Frame) -> Unit)?) {
                 DataInputStream(BufferedInputStream(FileInputStream(file), 1 shl 16)).use { input ->
-                    input.skipBytes(44)
+                    input.skipBytes(header)
                     val window = FloatArray(size)
                     var filled = 0
                     var read = 0L
@@ -156,15 +160,15 @@ class SongRecorder(
                 }
             }
 
-            val probe = ChromaExtractor(SR, size)
+            val probe = ChromaExtractor(rate, size)
             pass(probe, 4, 0.0, 0.25, null)
             val tuning = probe.overallTuning()
-            val ex = ChromaExtractor(SR, size)
+            val ex = ChromaExtractor(rate, size)
             ex.fixedTuning = tuning
             val frames = ArrayList<Frame>()
             pass(ex, 1, 0.25, 0.65) { frames.add(it) }
             progress(0.92)
-            val result = SongAnalyzer.analyze(frames, hop.toDouble() / SR, size.toDouble() / SR,
+            val result = SongAnalyzer.analyze(frames, hop.toDouble() / rate, size.toDouble() / rate,
                 Math.round(tuning * 100).toInt(), allowOtherScales)
             progress(1.0)
             return result

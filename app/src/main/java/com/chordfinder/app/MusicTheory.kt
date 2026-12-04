@@ -35,13 +35,44 @@ enum class Quality(
 }
 
 data class Chord(val root: Int, val quality: Quality) {
-    fun name(sp: Spelling): String = sp.name(root) + quality.suffix
+    fun name(sp: Spelling): String = sp.rootName(root, quality) + quality.suffix
     fun pitchClasses(): List<Int> = quality.intervals.map { (root + it) % 12 }
 }
 
 /** Note naming: spelled names for scale tones, sharps/flats/neutral for the rest. */
 class Spelling(private val names: Map<Int, String>, val flats: Boolean?) {
     fun name(pc: Int): String = names[((pc % 12) + 12) % 12] ?: Notes.name(pc, flats)
+
+    /**
+     * Name of a chord's root. Roots outside the scale are spelled so the chord itself reads
+     * naturally: F#m (F# A C#) rather than Gbm (Gb Bbb Db), Eb (Eb G Bb) rather than D#.
+     */
+    fun rootName(pc: Int, q: Quality): String {
+        val p = ((pc % 12) + 12) % 12
+        names[p]?.let { return it }
+        val natural = intArrayOf(0, 2, 4, 5, 7, 9, 11)
+        val letters = "CDEFGAB"
+        val third = q.intervals.firstOrNull { it == 3 || it == 4 } ?: q.intervals.getOrNull(1) ?: 4
+        val fifth = q.intervals.firstOrNull { it in 6..8 } ?: 7
+        fun norm(d: Int): Int { var x = ((d % 12) + 12) % 12; if (x > 6) x -= 12; return x }
+        var best: String? = null
+        var bestCost = Int.MAX_VALUE
+        // A natural note is always written as itself (F, never E#)
+        for (li in 0 until 7) if (natural[li] == p) return letters[li].toString()
+        for (li in 0 until 7) {
+            val acc = norm(p - natural[li])
+            if (acc != 1 && acc != -1) continue
+            val a3 = norm(p + third - natural[(li + 2) % 7])
+            val a5 = norm(p + fifth - natural[(li + 4) % 7])
+            var cost = kotlin.math.abs(acc) + kotlin.math.abs(a3) + kotlin.math.abs(a5)
+            if (kotlin.math.abs(a3) >= 2 || kotlin.math.abs(a5) >= 2) cost += 3
+            // Tie: follow the key's preference
+            val prefer = (acc < 0) == (flats ?: (p in setOf(3, 8, 10)))
+            val total = cost * 2 + if (prefer) 0 else 1
+            if (total < bestCost) { bestCost = total; best = letters[li] + if (acc > 0) "#" else "b" }
+        }
+        return best ?: name(p)
+    }
 
     companion object {
         val NEUTRAL = Spelling(emptyMap(), null)
