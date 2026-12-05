@@ -26,6 +26,8 @@ object Palette {
     var light = false
     /** "My songs" has its own violet, so it is never mistaken for the analysis screens. */
     var SONG = 0; var SONG_BG = 0; var SONG_SURFACE = 0; var SONG_SURFACE_2 = 0; var ON_SONG = 0
+    /** The songbook has its own green. */
+    var BOOK = 0; var BOOK_BG = 0; var BOOK_SURFACE = 0; var BOOK_SURFACE_2 = 0; var ON_BOOK = 0
     val IVORY = Color.parseColor("#F6F3EA")
     val EBONY = Color.parseColor("#1A1A22")
 
@@ -45,6 +47,11 @@ object Palette {
         SONG_BG = mix(BG, SONG, if (light) 0.07f else 0.10f)
         SONG_SURFACE = mix(SURFACE, SONG, if (light) 0.10f else 0.16f)
         SONG_SURFACE_2 = mix(SURFACE_2, SONG, if (light) 0.18f else 0.26f)
+        BOOK = Color.parseColor(if (light) "#047857" else "#4ADE80")
+        ON_BOOK = if (light) Color.WHITE else Color.parseColor("#06210F")
+        BOOK_BG = mix(BG, BOOK, if (light) 0.06f else 0.08f)
+        BOOK_SURFACE = mix(SURFACE, BOOK, if (light) 0.08f else 0.12f)
+        BOOK_SURFACE_2 = mix(SURFACE_2, BOOK, if (light) 0.16f else 0.22f)
     }
 
     fun mix(a: Int, b: Int, t: Float): Int = Color.rgb(

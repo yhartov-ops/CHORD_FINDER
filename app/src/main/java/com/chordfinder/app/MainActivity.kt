@@ -50,6 +50,8 @@ class MainActivity : Activity() {
     private lateinit var tabRecord: Button
     private lateinit var songsPage: SongsPage
     private lateinit var tabSongs: Button
+    private lateinit var songbookPage: SongbookPage
+    private lateinit var tabBook: Button
     private lateinit var rootScroll: ScrollView
     /** 0 = live chords, 1 = record & analyse, 2 = tuner */
     private var mode = 0
@@ -130,18 +132,38 @@ class MainActivity : Activity() {
         if (savedInstanceState == null) SongRecorder.deleteTemp(this)
         setContentView(buildUi())
         refresh()
+        handleShare(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent?) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    /** Chords or a link shared from a browser or a chord-site app: open them in the songbook. */
+    private fun handleShare(i: android.content.Intent?) {
+        if (i?.action != android.content.Intent.ACTION_SEND) return
+        val text = i.getStringExtra(android.content.Intent.EXTRA_TEXT) ?: return
+        val subject = i.getStringExtra(android.content.Intent.EXTRA_SUBJECT)
+        i.action = null
+        tabBook.post {
+            setMode(4)
+            songbookPage.importText(text, "", Regex("https?://\\S+").find(text)?.value ?: "", subject)
+        }
     }
 
     @Deprecated("Activity results for backup and restore")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (!recordPage.onActivityResult(requestCode, resultCode, data)) songsPage.onActivityResult(requestCode, resultCode, data)
+        if (!recordPage.onActivityResult(requestCode, resultCode, data) && !songsPage.onActivityResult(requestCode, resultCode, data))
+            songbookPage.onActivityResult(requestCode, resultCode, data)
     }
 
     @Deprecated("Back from a song page returns to the song list")
     override fun onBackPressed() {
         if (mode == 3 && songsPage.handleBack()) return
+        if (mode == 4 && songbookPage.handleBack()) return
         @Suppress("DEPRECATION")
         super.onBackPressed()
     }
@@ -150,6 +172,7 @@ class MainActivity : Activity() {
         super.onPause()
         recordPage.pause()
         songsPage.pause()
+        songbookPage.pause()
         player.stop()
         if (capture.isRunning) capture.stop()
         analyzerListening = false
@@ -197,8 +220,11 @@ class MainActivity : Activity() {
         recordPage.view.visibility = if (m == 1) View.VISIBLE else View.GONE
         tunerPage.view.visibility = if (m == 2) View.VISIBLE else View.GONE
         songsPage.view.visibility = if (m == 3) View.VISIBLE else View.GONE
-        rootScroll.setBackgroundColor(if (m == 3) Palette.SONG_BG else Palette.BG)
-        window.statusBarColor = if (m == 3) Palette.SONG_BG else Palette.BG
+        songbookPage.view.visibility = if (m == 4) View.VISIBLE else View.GONE
+        val bg = when (m) { 3 -> Palette.SONG_BG; 4 -> Palette.BOOK_BG; else -> Palette.BG }
+        rootScroll.setBackgroundColor(bg)
+        window.statusBarColor = bg
+        if (m != 4) songbookPage.pause() else songbookPage.refreshList()
         if (m != 1) recordPage.pause()
         if (m != 3) songsPage.pause() else songsPage.refreshList()
         if (m == 2) {
@@ -655,13 +681,18 @@ class MainActivity : Activity() {
         tabRecord = smallButton("ניתוח") { setMode(1) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); setSingleLine(true) }
         tabSongs = smallButton("השירים שלי") { setMode(3) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); setSingleLine(true); typeface = Typeface.DEFAULT_BOLD }
         tabTuner = smallButton("טיונר") { setMode(2) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); setSingleLine(true) }
+        tabBook = smallButton("ספר השירים") { setMode(4) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); setSingleLine(true); typeface = Typeface.DEFAULT_BOLD }
+        // Row 1: listening tools. Row 2: your own songs (violet) and the songbook (green).
         tabs.addView(tabAnalyzer, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(4) })
         tabs.addView(tabRecord, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(4) })
-        tabs.addView(tabSongs, LinearLayout.LayoutParams(0, dp(44), 1.45f).apply { marginEnd = dp(4) })
         tabs.addView(tabTuner, LinearLayout.LayoutParams(0, dp(44), 1f))
         tabs.addView(smallButton("⚙") { openSettings() }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f) },
-            LinearLayout.LayoutParams(dp(40), dp(44)).apply { marginStart = dp(4) })
+            LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(4) })
         outer.addView(tabs)
+        val tabs2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tabs2.addView(tabSongs, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(4) })
+        tabs2.addView(tabBook, LinearLayout.LayoutParams(0, dp(44), 1f))
+        outer.addView(tabs2, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         analyzerPage = root
@@ -717,6 +748,35 @@ class MainActivity : Activity() {
         )
         songsPage.view.visibility = View.GONE
         outer.addView(songsPage.view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
+        songbookPage = SongbookPage(
+            this,
+            requestMic = { then ->
+                if (hasMic()) then() else {
+                    pendingMic = then
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_REC)
+                }
+            },
+            releaseMic = {
+                analyzerListening = false
+                capture.stop()
+                player.stop()
+                updateListenButton()
+            },
+            keepScreenOn = { on ->
+                if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            },
+            showChord = { c, sp -> showChordDialog(c, sp) },
+            makeDialog = { dialog() },
+            scrollBy = { dy ->
+                val can = rootScroll.canScrollVertically(1)
+                if (can) rootScroll.scrollBy(0, dy)
+                can
+            },
+            scrollTop = { rootScroll.post { rootScroll.scrollTo(0, 0) } }
+        )
+        songbookPage.view.visibility = View.GONE
+        outer.addView(songbookPage.view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
 
         listenButton = Button(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
@@ -878,6 +938,10 @@ class MainActivity : Activity() {
             setColor(Palette.SURFACE_2); cornerRadius = dp(28).toFloat(); setStroke(dp(2), Palette.SONG)
         }
         tabSongs.setTextColor(if (mode == 3) Palette.ON_SONG else Palette.SONG)
+        tabBook.background = if (mode == 4) pill(Palette.BOOK) else android.graphics.drawable.GradientDrawable().apply {
+            setColor(Palette.SURFACE_2); cornerRadius = dp(28).toFloat(); setStroke(dp(2), Palette.BOOK)
+        }
+        tabBook.setTextColor(if (mode == 4) Palette.ON_BOOK else Palette.BOOK)
         tunerPage.view.visibility = if (mode == 2) View.VISIBLE else View.GONE
     }
 
