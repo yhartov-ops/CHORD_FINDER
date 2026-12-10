@@ -65,16 +65,18 @@ class SongAnalysis(
 
 /** Settings for whole-song analysis (tested on real phone recordings). */
 object SongTuning {
-    @JvmField var SMOOTH_S = 1.0
-    @JvmField var PENALTY = 35.0
+    @JvmField var SMOOTH_S = 0.5
+    @JvmField var PENALTY = 20.0
     @JvmField var BETA = 10.0
     @JvmField var KEY_PRIOR = 1.04
-    @JvmField var MIN_CHORD_S = 0.8
+    @JvmField var MIN_CHORD_S = 0.5
     @JvmField var UNI_GAIN = 0.05
     @JvmField var TRANS_GAIN = 0.5
     @JvmField var KEY_WINDOW_S = 30.0
     @JvmField var KEY_MIN_S = 20.0
     @JvmField var KEY_MARGIN = 0.05
+    /** How far (seconds) a chord change may be moved to where the sound really changes; 0 = off. */
+    @JvmField var REFINE_S = 0.5
 }
 
 /**
@@ -163,7 +165,61 @@ object SongAnalyzer {
             i = j
         }
         spans = mergeShort(spans)
+        if (SongTuning.REFINE_S > 0) spans = refine(spans, frames, centre, hopSeconds, keys)
         return SongAnalysis(duration, tuningCents, keys, spans, global)
+    }
+
+    /**
+     * Moves each chord change to the exact moment the sound changes. The decoding above works on
+     * smoothed sound, which blurs the edges; here each edge is placed where the frames before it
+     * fit the old chord and the frames after it fit the new one best (unsmoothed, frame by frame).
+     */
+    private fun refine(spans: ArrayList<ChordSpan>, frames: List<Frame>, centre: DoubleArray, hop: Double, keys: List<KeySpan>): ArrayList<ChordSpan> {
+        if (spans.size < 2) return spans
+        val n = frames.size
+        val reach = SongTuning.REFINE_S
+        // Frame index nearest to a time
+        fun idx(t: Double): Int = ((t - centre[0]) / hop).toInt().coerceIn(0, n - 1)
+        // Lightly smoothed (3 frames) score of a chord at frame i
+        val cache = HashMap<Long, Double>()
+        fun fit(c: Chord, i: Int): Double = cache.getOrPut(i.toLong() * 64 + VOCAB.indexOf(c).coerceAtLeast(0)) {
+            val a = DoubleArray(12)
+            val b = DoubleArray(12)
+            for (j in max(0, i - 1)..min(n - 1, i + 1)) for (k in 0 until 12) { a[k] += frames[j].accomp[k]; b[k] += frames[j].bass[k] }
+            val norm = sqrt(a.sumOf { it * it })
+            if (norm < 1e-9) 0.0 else ChordDetector.score(c, a, norm, ChordDetector.bassPcOf(b), emptySet(), 1.0)
+        }
+        val out = ArrayList(spans)
+        for (k in 1 until out.size) {
+            val prev = out[k - 1]
+            val cur = out[k]
+            if (cur.start - prev.end > 0.05) continue  // a silence between them: keep as is
+            // Stay well inside both chords
+            val lo = max(cur.start - reach, prev.start + (prev.end - prev.start) / 2)
+            val hi = min(cur.start + reach, cur.start + (cur.end - cur.start) / 2)
+            val i0 = idx(lo)
+            val i1 = idx(hi)
+            if (i1 - i0 < 2) continue
+            // Best split: frames [i0, s) old chord, [s, i1] new chord
+            var best = idx(cur.start)
+            var bestV = Double.NEGATIVE_INFINITY
+            var left = 0.0
+            var right = 0.0
+            for (i in i0..i1) right += fit(cur.chord, i)
+            for (s in i0..i1) {
+                // Small pull toward the decoded position, so flat stretches keep it
+                val v = left + right - 0.02 * abs(s - idx(cur.start))
+                if (v > bestV) { bestV = v; best = s }
+                left += fit(prev.chord, s)
+                right -= fit(cur.chord, s)
+            }
+            val t = centre[best] - hop / 2
+            if (t > prev.start + 0.1 && t < cur.end - 0.1) {
+                out[k - 1] = prev.copy(end = t)
+                out[k] = cur.copy(start = t)
+            }
+        }
+        return out
     }
 
     private fun viterbi(emis: Array<DoubleArray>, uni: DoubleArray?, trans: Array<DoubleArray>?): IntArray {

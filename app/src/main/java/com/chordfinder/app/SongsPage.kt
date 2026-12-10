@@ -694,7 +694,7 @@ class SongsPage(
     private val ticker = object : Runnable {
         override fun run() {
             tick()
-            if (takePlayer?.isPlaying == true) ui.postDelayed(this, 100)
+            if (takePlayer?.isPlaying == true) ui.postDelayed(this, 40)
         }
     }
 
@@ -709,6 +709,7 @@ class SongsPage(
             playChips.getOrNull(playHighlight)?.second?.apply { background = rounded(Palette.SONG_SURFACE, 10); setTextColor(Palette.TEXT) }
             playChips.getOrNull(i)?.second?.apply { background = rounded(Palette.SONG, 10); setTextColor(Palette.ON_SONG) }
             playHighlight = i
+            if (mp.isPlaying) playChips.getOrNull(i)?.second?.let { keepOnScreen(it) }
         }
     }
 

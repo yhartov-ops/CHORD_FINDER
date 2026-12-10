@@ -281,3 +281,28 @@ class ChromaView(context: Context) : View(context) {
         canvas.drawRect(0f, barArea + context.dp(3f), w * level, barArea + context.dp(5f), fill)
     }
 }
+
+/**
+ * Scrolls the page (the nearest scrolling parent) just enough that [v] is on screen, so a chord
+ * highlighted during playback never moves out of sight. Does nothing while the user is scrolling.
+ */
+fun keepOnScreen(v: View) {
+    var p = v.parent
+    var top = v.top
+    var child: View = v
+    while (p != null && p !is android.widget.ScrollView) {
+        val pv = p as? View ?: return
+        top += pv.top
+        child = pv
+        p = pv.parent
+    }
+    val sc = p as? android.widget.ScrollView ?: return
+    if (sc.isPressed) return
+    val margin = (v.height * 0.6).toInt()
+    val viewTop = sc.scrollY
+    val viewBottom = sc.scrollY + sc.height
+    when {
+        top - margin < viewTop -> sc.smoothScrollTo(0, (top - margin).coerceAtLeast(0))
+        top + v.height + margin > viewBottom -> sc.smoothScrollTo(0, top + v.height + margin - sc.height)
+    }
+}

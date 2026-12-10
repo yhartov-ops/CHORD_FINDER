@@ -412,7 +412,7 @@ class RecordPage(
     private val ticker = object : Runnable {
         override fun run() {
             tick()
-            if (player?.isPlaying == true) ui.postDelayed(this, 100)
+            if (player?.isPlaying == true) ui.postDelayed(this, 40)
         }
     }
 
@@ -431,6 +431,7 @@ class RecordPage(
             timelineChips.getOrNull(highlighted)?.apply { background = rounded(Palette.SURFACE_2, 12); setTextColor(Palette.TEXT) }
             timelineChips.getOrNull(i)?.apply { background = rounded(Palette.AMBER, 12); setTextColor(Palette.BG) }
             highlighted = i
+            if (mp.isPlaying) timelineChips.getOrNull(i)?.let { keepOnScreen(it) }
         }
     }
 
