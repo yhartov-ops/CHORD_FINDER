@@ -21,6 +21,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -78,13 +80,26 @@ class SongsPage(
     private var recorder: TakeRecorder? = null
     private var recFile: File? = null
     private var recInto: SectionKind? = null
+    /** The recording in progress is a melody to harmonize. */
+    private var recMelody = false
+    private val analysingMelody = HashSet<String>()
     private var recTime: TextView? = null
     private var recLevel: ProgressBar? = null
     private val analysing = HashSet<String>()
     private var exportSource: File? = null
     private var pendingSave: Runnable? = null
 
-    val isBusy: Boolean get() = recorder?.isRecording == true
+    /** Count-in before recording (metronome): the part it is for, and the beat display. */
+    private var countInto: SectionKind? = null
+    private var countActive = false
+    private var countText: TextView? = null
+    private val countSteps = ArrayList<Runnable>()
+    /** The metronome is clicking during the current recording. */
+    private var clicking = false
+    private var metroButton: Button? = null
+    private var styleButton: Button? = null
+
+    val isBusy: Boolean get() = recorder?.isRecording == true || countActive
 
     // ---------- Helpers ----------
 
@@ -244,6 +259,10 @@ class SongsPage(
         instButton = button("") { s.instrument = 1 - s.instrument; save(); updateHeader(); restartLoop() }
         r1.addView(instButton, LinearLayout.LayoutParams(WRAP_CONTENT, dp(42)))
         head.addView(r1, lp(12))
+        styleButton = button("") { styleMenu() }
+        head.addView(styleButton, LinearLayout.LayoutParams(MATCH_PARENT, dp(42)).apply { topMargin = dp(8) })
+        metroButton = button("") { metronomeMenu() }
+        head.addView(metroButton, LinearLayout.LayoutParams(MATCH_PARENT, dp(42)).apply { topMargin = dp(8) })
         val r2 = ltrRow()
         r2.addView(button("−") { setBpm(s.bpm - 2, manual = true) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) }, LinearLayout.LayoutParams(dp(52), dp(42)))
         bpmText = text("", 18f, Palette.TEXT, true).apply { gravity = Gravity.CENTER; setOnClickListener { tempoMenu() } }
@@ -269,6 +288,8 @@ class SongsPage(
             else -> "סולם: ${k.name()}"
         }
         instButton?.text = if (s.instrument == 0) "🎸 גיטרה" else "🎹 פסנתר"
+        metroButton?.text = "⏱ מטרונום בהקלטה: " + when (s.metronome) { 1 -> "ספירה לפני"; 2 -> "ספירה + קליקים"; 3 -> "ספירה + תופים"; else -> "כבוי" }
+        styleButton?.text = "🎶 ליווי: ${s.style.hebrew}" + if (s.drums != SynthMath.Drums.NONE) " · 🥁 ${s.drums.hebrew}" else ""
         val fromRec = !s.bpmManual && s.takes.any { it.bpm > 0 }
         bpmText?.text = if (fromRec) "≈${s.bpm} BPM (מההקלטה)" else "${s.bpm} BPM"
     }
@@ -299,6 +320,7 @@ class SongsPage(
                 val f = factors[i].first
                 // The recordings' beat grids follow, so continuations stay in time
                 for (t in s.takes) if (t.bpm > 0) t.bpm *= f
+                for (t in s.takes) t.melodyNotes?.let { m -> t.melodyNotes = Melody(m.notes.map { it.copy(start = it.start * f, len = it.len * f) }, m.offset, m.bpm * f) }
                 s.bpm = Math.round(s.bpm * f).toInt().coerceIn(40, 220)
                 s.bpmManual = true
                 save(); updateHeader(); restartLoop()
@@ -345,6 +367,7 @@ class SongsPage(
         val card = panel()
         val head = row()
         head.addView(text(kind.hebrew, 21f, Palette.SONG, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        head.addView(button("🎤 מנגינה") { melodyIntro(kind) }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)).apply { marginEnd = dp(6) })
         head.addView(accentButton("💡 רעיונות") { showIdeas(kind) }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
         card.addView(head)
         val body = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
@@ -388,9 +411,11 @@ class SongsPage(
         val main = s.mainTake(kind)
 
         if (recorder?.isRecording == true && recInto == kind) body.addView(recorderPanel())
+        for (mt in s.melodiesOf(kind)) body.addView(melodyRow(mt, kind), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
+        if (countActive && countInto == kind) body.addView(countPanel())
 
         if (main == null) {
-            if (recInto != kind || recorder == null) {
+            if ((recInto != kind || recorder == null) && !(countActive && countInto == kind)) {
                 body.addView(accentButton("●  הקלט את ה${kind.hebrew}") { startRecordingInto(kind) }.apply {
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
                 }, LinearLayout.LayoutParams(MATCH_PARENT, dp(52)))
@@ -403,8 +428,8 @@ class SongsPage(
                 body.addView(text("גרסאות נוספות", 13f, Palette.MUTED), lp(12))
                 for (t in others) body.addView(takeRow(t, kind), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
             }
-            if (recInto != kind || recorder == null) {
-                body.addView(button("●  הקלט גרסה נוספת") { startRecordingInto(kind) }, LinearLayout.LayoutParams(MATCH_PARENT, dp(42)).apply { topMargin = dp(10) })
+            if ((recInto != kind || recorder == null) && !(countActive && countInto == kind)) {
+                body.addView(button("●  הקלט גרסה נוספת" + if (s.metronome > 0) "  ⏱ ${s.bpm}" else "") { startRecordingInto(kind) }, LinearLayout.LayoutParams(MATCH_PARENT, dp(42)).apply { topMargin = dp(10) })
             }
         }
 
@@ -526,8 +551,11 @@ class SongsPage(
 
     private fun setProgressionFrom(k: SectionKind, a: SongAnalysis) {
         val sec = song?.section(k) ?: return
-        val prog = Progressions.fromAnalysis(a)
-        if (prog.isNotEmpty()) { sec.chords.clear(); sec.chords.addAll(prog) }
+        val s = song ?: return
+        val t = s.takes.firstOrNull { it.analysis === a }
+        val bpm = if (t != null && t.bpm > 0) Continuation.effectiveBpm(t.bpm, s.bpm.toDouble()) else 0.0
+        val (prog, beats) = Progressions.fromAnalysisTimed(a, bpm)
+        if (prog.isNotEmpty()) sec.setProgression(prog, beats)
     }
 
     // ---------- Recordings not in a part yet ----------
@@ -546,6 +574,7 @@ class SongsPage(
     private fun renderLoose(body: LinearLayout) {
         val s = song ?: return
         if (recorder?.isRecording == true && recInto == null) body.addView(recorderPanel())
+        else if (countActive && countInto == null) body.addView(countPanel())
         else body.addView(button("●  הקלט רעיון") { startRecordingInto(null) }, LinearLayout.LayoutParams(MATCH_PARENT, dp(42)))
         for (t in s.takesOf(null)) body.addView(takeRow(t, null), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
     }
@@ -558,13 +587,13 @@ class SongsPage(
             val old = t.section
             t.section = k
             val sec = s.section(k)
-            if (sec.mainTake == null || s.takes.none { it.fileName == sec.mainTake }) {
+            if (!t.melody && (sec.mainTake == null || s.takes.none { it.fileName == sec.mainTake })) {
                 sec.mainTake = t.fileName
                 t.analysis?.let { setProgressionFrom(k, it) }
             }
             if (old != null && s.section(old).mainTake == t.fileName) s.section(old).mainTake = null
             save(); renderPart(old); renderPart(k); updateHeader()
-            if (!t.analysed) analyse(t)
+            if (!t.melody && !t.analysed) analyse(t)
         }.show()
     }
 
@@ -577,7 +606,7 @@ class SongsPage(
             background = GradientDrawable().apply { setColor(Palette.SONG_SURFACE_2); cornerRadius = dp(14).toFloat(); setStroke(dp(2), Palette.SONG) }
         }
         val r = row()
-        r.addView(text("● מקליט", 15f, Palette.SONG, true), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        r.addView(text((if (recMelody) "🎤 מנגינה" else "● מקליט") + if (clicking) " ⏱" else "", 15f, Palette.SONG, true), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         recTime = text(fmt(recorder?.seconds ?: 0.0), 20f, Palette.TEXT, true).apply { gravity = Gravity.CENTER; textDirection = View.TEXT_DIRECTION_LTR }
         r.addView(recTime, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         r.addView(accentButton("■  עצור") { finishRecording() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(42)))
@@ -587,13 +616,137 @@ class SongsPage(
         return box
     }
 
-    private fun startRecordingInto(kind: SectionKind?) {
+    private fun metronomeMenu() {
+        val s = song ?: return
+        val items = arrayOf("כבוי", "ספירה של תיבה לפני ההקלטה", "ספירה + קליקים לאורך ההקלטה (באוזניות)",
+            "ספירה + תופים לאורך ההקלטה (באוזניות, ${if (s.drums == SynthMath.Drums.NONE) SynthMath.Drums.ROCK.hebrew else s.drums.hebrew})")
+        makeDialog().setTitle("מטרונום בהקלטה · ${s.bpm} BPM")
+            .setSingleChoiceItems(items, s.metronome) { d, w ->
+                s.metronome = w; save(); updateHeader(); d.dismiss()
+                if (w >= 2) toast("מומלץ באוזניות, כדי שהקליקים או התופים לא ייכנסו להקלטה")
+            }
+            .setNeutralButton("▶ שמע") { _, _ -> stopLoop(); looping = "metro"; player.playLoop { SynthMath.clickBar(s.bpm.toDouble()) }; ui.postDelayed({ if (looping == "metro") { player.stop(); looping = null } }, (60000.0 / s.bpm * 8).toLong()) }
+            .setNegativeButton("סגור", null).show()
+    }
+
+    /** Accompaniment pattern and drums for the loops and ideas (with a preview). */
+    private fun styleMenu() {
+        val s = song ?: return
+        val box = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(4)) }
+        box.addView(text("מקצב הליווי", 14f, Palette.SONG, true))
+        val styles = RadioGroup(act)
+        SynthMath.Style.values().forEachIndexed { i, st ->
+            styles.addView(RadioButton(act).apply { id = 100 + i; text = st.hebrew; setTextColor(Palette.TEXT); isChecked = st == s.style })
+        }
+        box.addView(styles)
+        box.addView(text("תופים", 14f, Palette.SONG, true), lp(12))
+        val drums = RadioGroup(act)
+        SynthMath.Drums.values().forEachIndexed { i, d ->
+            drums.addView(RadioButton(act).apply { id = 200 + i; text = d.hebrew; setTextColor(Palette.TEXT); isChecked = d == s.drums })
+        }
+        box.addView(drums)
+        fun chosen() = SynthMath.Style.values()[(styles.checkedRadioButtonId - 100).coerceIn(0, 4)] to SynthMath.Drums.values()[(drums.checkedRadioButtonId - 200).coerceIn(0, 4)]
+        // Preview on the verse (or a simple I–vi–IV–V)
+        fun preview() {
+            val (st, dr) = chosen()
+            val k = s.key ?: Key(0, ScaleType.MAJOR)
+            val sec = s.sections.firstOrNull { it.chords.isNotEmpty() }
+            val ch = sec?.chords?.toList() ?: k.diatonic().let { d -> listOf(d[0].second, d[5].second, d[3].second, d[4].second) }
+            val bt = sec?.beatList()
+            stopTake(); looping = "style"
+            val bpm = s.bpm.toDouble(); val piano = s.instrument == 1
+            player.playLoop { SynthMath.progressionLoop(ch, bpm, piano, bt, st, dr) }
+        }
+        val prev = button("▶ שמע דוגמה") {}
+        box.addView(prev, LinearLayout.LayoutParams(MATCH_PARENT, dp(42)).apply { topMargin = dp(10) })
+        prev.setOnClickListener {
+            if (looping == "style") { player.stop(); looping = null; prev.text = "▶ שמע דוגמה" } else { preview(); prev.text = "■ עצור" }
+        }
+        styles.setOnCheckedChangeListener { _, _ -> if (looping == "style") preview() }
+        drums.setOnCheckedChangeListener { _, _ -> if (looping == "style") preview() }
+        makeDialog().setTitle("ליווי ותופים")
+            .setView(ScrollView(act).apply { addView(box) })
+            .setPositiveButton("שמור") { _, _ ->
+                val (st, dr) = chosen()
+                s.style = st; s.drums = dr; save(); updateHeader()
+                if (looping == "style") { player.stop(); looping = null }
+                restartLoop()
+            }
+            .setNegativeButton("ביטול") { _, _ -> if (looping == "style") { player.stop(); looping = null } }
+            .setOnCancelListener { if (looping == "style") { player.stop(); looping = null } }
+            .show()
+    }
+
+    /** One bar of clicks at the song's tempo, then the recording starts on the next "1". */
+    private fun countIn(kind: SectionKind?, mode: Int, then: () -> Unit) {
+        val s = song ?: return
+        val beatMs = 60000.0 / s.bpm
+        countActive = true; countInto = kind
+        clicking = true
+        looping = null
+        val drums = mode == 3
+        val dstyle = s.drums
+        player.playLoop { if (drums) SynthMath.drumLoop(s.bpm.toDouble(), dstyle) else SynthMath.clickBar(s.bpm.toDouble()) }
+        renderPart(kind)
+        countSteps.clear()
+        // The click sound needs a moment to start; the beats are counted from then
+        val startDelay = 120L
+        for (b in 0 until 4) {
+            val r = Runnable { countText?.text = "${4 - b}" }
+            countSteps.add(r); ui.postDelayed(r, startDelay + (b * beatMs).toLong())
+        }
+        val go = Runnable {
+            countActive = false; countInto = null; countText = null
+            if (mode < 2) { player.stop(); clicking = false }
+            then()
+        }
+        countSteps.add(go)
+        ui.postDelayed(go, startDelay + (4 * beatMs).toLong() - 60)
+    }
+
+    private fun cancelCountIn() {
+        if (!countActive) return
+        for (r in countSteps) ui.removeCallbacks(r)
+        countSteps.clear()
+        val k = countInto
+        countActive = false; countInto = null; countText = null
+        player.stop(); clicking = false
+        renderPart(k)
+    }
+
+    private fun countPanel(): LinearLayout {
+        val box = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+            background = GradientDrawable().apply { setColor(Palette.SONG_SURFACE_2); cornerRadius = dp(14).toFloat(); setStroke(dp(2), Palette.SONG) }
+        }
+        val r = row()
+        r.addView(text("⏱ ספירה · ${song?.bpm} BPM", 15f, Palette.SONG, true), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        countText = text("…", 30f, Palette.TEXT, true).apply { gravity = Gravity.CENTER }
+        r.addView(countText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        r.addView(button("ביטול") { cancelCountIn() }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(42)))
+        box.addView(r)
+        box.addView(text("ההקלטה תתחיל ב-1 של התיבה הבאה", 12f, Palette.MUTED), lp(4))
+        return box
+    }
+
+    private fun startRecordingInto(kind: SectionKind?, melody: Boolean = false) {
         if (isBusy) { toast("כבר מקליט"); return }
+        recMelody = melody
         requestMic {
             val s = song ?: return@requestMic
             stopAll()
             releaseMic()
             player.stop()
+            // A melody always gets a count-in: that is how its notes are placed in the bars
+            val mode = if (melody) maxOf(1, s.metronome) else s.metronome
+            if (mode > 0) countIn(kind, mode) { beginRecording(kind) } else beginRecording(kind)
+        }
+    }
+
+    private fun beginRecording(kind: SectionKind?) {
+        run {
+            val s = song ?: return
             val f = store.newTakeFile(s)
             val r = TakeRecorder(f) { sec, lvl ->
                 recTime?.text = fmt(sec)
@@ -601,7 +754,7 @@ class SongsPage(
                 if (sec >= TakeRecorder.MAX_SECONDS) ui.post { finishRecording() }
             }
             val err = r.start()
-            if (err != null) { toast(err); return@requestMic }
+            if (err != null) { toast(err); if (clicking) { player.stop(); clicking = false }; renderPart(kind); return }
             recorder = r; recFile = f; recInto = kind
             keepScreenOn(true)
             renderPart(kind)
@@ -614,9 +767,20 @@ class SongsPage(
         val f = recFile
         val kind = recInto
         val secs = r.stop()
+        if (clicking) { player.stop(); clicking = false }
         recorder = null; recFile = null; recTime = null; recLevel = null
         keepScreenOn(false)
         if (s == null || f == null || secs <= 0) { renderPart(kind); toast("ההקלטה קצרה מדי"); return }
+        if (recMelody) {
+            recMelody = false
+            val mc = s.melodiesOf(kind).size + 1
+            val t = Take(f.name, "מנגינה $mc", System.currentTimeMillis(), secs, kind)
+            t.melody = true
+            s.takes.add(t)
+            save(); renderPart(kind)
+            analyseMelody(t)
+            return
+        }
         val count = s.takesOf(kind).size + 1
         val name = if (kind == null) "רעיון $count" else "${kind.hebrew} – גרסה $count"
         val t = Take(f.name, name, System.currentTimeMillis(), secs, kind)
@@ -725,7 +889,7 @@ class SongsPage(
 
     private fun takeMenu(t: Take) {
         val s = song ?: return
-        val items = arrayListOf("שינוי שם", "העבר לחלק אחר", "זהה אקורדים וטמפו מחדש", "שמור עותק (למחשב / Drive)", "מחק")
+        val items = arrayListOf("שינוי שם", "העבר לחלק אחר", if (t.melody) "זהה את המנגינה מחדש" else "זהה אקורדים וטמפו מחדש", "שמור עותק (למחשב / Drive)", "מחק")
         makeDialog().setTitle(t.name).setItems(items.toTypedArray()) { _, which ->
             when (which) {
                 0 -> {
@@ -735,7 +899,7 @@ class SongsPage(
                         .setNegativeButton("ביטול", null).show()
                 }
                 1 -> moveTake(t)
-                2 -> { t.analysis = null; analyse(t) }
+                2 -> if (t.melody) analyseMelody(t) else { t.analysis = null; analyse(t) }
                 3 -> {
                     exportSource = store.takeFile(s, t)
                     act.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -766,11 +930,19 @@ class SongsPage(
     private fun renderChords(kind: SectionKind) {
         val s = song ?: return
         val box = progressionChips[kind] ?: return
-        val chords = s.section(kind).chords
+        val sec = s.section(kind)
+        val chords = sec.chords
         box.removeAllViews()
         val spl = sp()
-        val items = chords.mapIndexed { i, c -> Triple(c.name(spl), { chordMenu(kind, i) }, false) } +
-            listOf(Triple("+", { pickChord(null) { c -> chords.add(c); changed(kind) } }, true))
+        val items = chords.mapIndexed { i, c ->
+            val b = sec.beatsOf(i)
+            Triple(if (b == 4) c.name(spl) else c.name(spl) + "\n" + beatsLabel(b), { chordMenu(kind, i) }, false)
+        } + listOf(Triple("+", { pickChord(null) { c -> sec.append(listOf(c), listOf(4)); changed(kind) } }, true))
+        if (chords.isNotEmpty()) {
+            val total = sec.beatList().sum()
+            val bars = if (total % 4 == 0) "${total / 4} תיבות" else "%.1f תיבות".format(total / 4.0)
+            box.addView(text("${chords.size} אקורדים · $bars · הקש על אקורד כדי לשנות את האורך שלו", 11f, Palette.MUTED), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(4) })
+        }
         var r: LinearLayout? = null
         items.forEachIndexed { i, (label, click, plus) ->
             if (i % 4 == 0) { r = ltrRow(); box.addView(r, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) }) }
@@ -778,7 +950,7 @@ class SongsPage(
                 gravity = Gravity.CENTER
                 setPadding(dp(2), dp(10), dp(2), dp(10))
                 text = label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (plus) 18f else 16f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (plus) 18f else if (label.contains('\n')) 14f else 16f)
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(if (plus) Palette.SONG else Palette.TEXT)
                 background = if (plus) GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setStroke(dp(2), Palette.SONG); setColor(Palette.SONG_SURFACE) }
@@ -791,20 +963,44 @@ class SongsPage(
         if (rem != 0) repeat(4 - rem) { r!!.addView(View(act), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = dp(3); marginEnd = dp(3) }) }
     }
 
+    private fun beatsLabel(b: Int): String = when (b) {
+        1 -> "פעמה"
+        2 -> "½ תיבה"
+        3 -> "3 פעמות"
+        4 -> "תיבה"
+        6 -> "1½ תיבות"
+        8 -> "2 תיבות"
+        else -> "$b פעמות"
+    }
+
     private fun chordMenu(kind: SectionKind, i: Int) {
         val s = song ?: return
-        val chords = s.section(kind).chords
+        val sec = s.section(kind)
+        val chords = sec.chords
         val c = chords.getOrNull(i) ?: return
+        val b = sec.beatsOf(i)
         val spl = sp()
-        makeDialog().setTitle(c.name(spl))
-            .setItems(arrayOf("תרשים ושמע", "החלף", "הזז מוקדם יותר ←", "הזז מאוחר יותר →", "שכפל", "מחק")) { _, which ->
+        makeDialog().setTitle("${c.name(spl)} · ${beatsLabel(b)}")
+            .setItems(arrayOf("תרשים ושמע", "החלף", "אורך (עכשיו: ${beatsLabel(b)})", "פצל לשניים (½ + ½)", "הזז מוקדם יותר ←", "הזז מאוחר יותר →", "שכפל", "מחק")) { _, which ->
                 when (which) {
                     0 -> showChord(c, spl)
                     1 -> pickChord(c) { n -> chords[i] = n; changed(kind) }
-                    2 -> if (i > 0) { chords.removeAt(i); chords.add(i - 1, c); changed(kind) }
-                    3 -> if (i < chords.size - 1) { chords.removeAt(i); chords.add(i + 1, c); changed(kind) }
-                    4 -> { chords.add(i + 1, c); changed(kind) }
-                    5 -> { chords.removeAt(i); changed(kind) }
+                    2 -> {
+                        val opts = intArrayOf(1, 2, 3, 4, 6, 8)
+                        makeDialog().setTitle("כמה זמן ${c.name(spl)} מתנגן?")
+                            .setSingleChoiceItems(opts.map { beatsLabel(it) + if (it != 4) "" else " (רגיל)" }.toTypedArray(), opts.indexOf(b)) { d, w ->
+                                sec.fixBeats(); sec.beats[i] = opts[w]; d.dismiss(); changed(kind)
+                            }.show()
+                    }
+                    3 -> {
+                        // Half the length to this chord, the other half to a new chord chosen now
+                        val half = (b / 2).coerceAtLeast(1)
+                        pickChord(null) { n -> sec.fixBeats(); sec.beats[i] = b - half; sec.insert(i + 1, n, half); changed(kind) }
+                    }
+                    4 -> if (i > 0) { sec.removeAt(i); sec.insert(i - 1, c, b); changed(kind) }
+                    5 -> if (i < chords.size - 1) { sec.removeAt(i); sec.insert(i + 1, c, b); changed(kind) }
+                    6 -> { sec.insert(i + 1, c, b); changed(kind) }
+                    7 -> { sec.removeAt(i); changed(kind) }
                 }
             }.show()
     }
@@ -855,18 +1051,20 @@ class SongsPage(
     private fun toggleSectionLoop(kind: SectionKind) {
         val id = "sec:${kind.name}"
         if (looping == id) { stopLoop(); return }
-        val chords = song?.section(kind)?.chords.orEmpty()
-        if (chords.isEmpty()) { toast("אין עדיין מהלך: הקלט, הוסף אקורדים, או בחר רעיון"); return }
-        startLoop(id, chords.toList())
+        val sec = song?.section(kind) ?: return
+        if (sec.chords.isEmpty()) { toast("אין עדיין מהלך: הקלט, הוסף אקורדים, או בחר רעיון"); return }
+        startLoop(id, sec.chords.toList(), sec.beatList())
     }
 
-    private fun startLoop(id: String, chords: List<Chord>) {
+    private fun startLoop(id: String, chords: List<Chord>, beats: List<Int>? = null) {
         val s = song ?: return
         stopTake()
         looping = id
         val bpm = s.bpm.toDouble()
         val piano = s.instrument == 1
-        player.playLoop { SynthMath.progressionLoop(chords, bpm, piano) }
+        val style = s.style
+        val drums = s.drums
+        player.playLoop { SynthMath.progressionLoop(chords, bpm, piano, beats, style, drums) }
         updateLoopButtons()
     }
 
@@ -879,8 +1077,8 @@ class SongsPage(
     private fun restartLoop() {
         val id = looping ?: return
         if (id.startsWith("sec:")) {
-            val chords = song?.section(SectionKind.valueOf(id.removePrefix("sec:")))?.chords?.toList().orEmpty()
-            if (chords.isEmpty()) stopLoop() else startLoop(id, chords)
+            val sec = song?.section(SectionKind.valueOf(id.removePrefix("sec:")))
+            if (sec == null || sec.chords.isEmpty()) stopLoop() else startLoop(id, sec.chords.toList(), sec.beatList())
         }
     }
 
@@ -892,6 +1090,196 @@ class SongsPage(
             b.text = if (on) "■ עצור" else "▶ לופ"
             b.background = rounded(if (on) Palette.SONG else Palette.SONG_SURFACE_2, 28)
             b.setTextColor(if (on) Palette.ON_SONG else Palette.TEXT)
+        }
+    }
+
+    // ---------- Melody → chords ----------
+
+    private fun melodyIntro(kind: SectionKind) {
+        val s = song ?: return
+        val k = s.key
+        makeDialog().setTitle("מנגינה ל${kind.hebrew} → אקורדים")
+            .setMessage("זמזם או שיר את המנגינה של ה${kind.hebrew}, בלי ליווי.\n\n" +
+                "תשמע ספירה של תיבה אחת ב-${s.bpm} BPM, ואז ההקלטה מתחילה: התחל לשיר על ה-1 ועצור בסוף.\n\n" +
+                "האפליקציה תזהה את התווים ותציע כמה הרמוניות: פשוטה, עם תנועה, צבעונית" + (if (k != null) " ומזרחית, בסולם ${k.name()}" else " ומזרחית") + ".\n\n" +
+                "אם הטמפו לא מתאים, שנה אותו קודם בראש השיר.")
+            .setPositiveButton("● התחל") { _, _ -> startRecordingInto(kind, melody = true) }
+            .setNegativeButton("ביטול", null).show()
+    }
+
+    private fun melodyRow(t: Take, kind: SectionKind): LinearLayout {
+        val r = row().apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply { setColor(Palette.SONG_SURFACE_2); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Palette.SONG) }
+        }
+        val info = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        info.addView(text("🎤 " + t.name, 15f, Palette.TEXT, true))
+        val m = t.melodyNotes
+        val sub = when {
+            t.fileName in analysingMelody -> "מזהה תווים…"
+            m == null -> "לא זוהו תווים"
+            else -> "${m.notes.size} תווים · ${m.bars} תיבות · " + m.notes.take(6).joinToString(" ") { (song?.key?.spelling ?: Spelling.NEUTRAL).name(((it.midi % 12) + 12) % 12) } + if (m.notes.size > 6) "…" else ""
+        }
+        info.addView(text(sub, 12f, Palette.MUTED).apply { textDirection = View.TEXT_DIRECTION_LTR; gravity = Gravity.END })
+        r.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val on = playingTake == t
+        r.addView(button(if (on) "■" else "▶", if (on) Palette.SONG else Palette.SONG_SURFACE, if (on) Palette.ON_SONG else Palette.TEXT) { toggleTake(t) },
+            LinearLayout.LayoutParams(dp(46), dp(38)).apply { marginEnd = dp(6) })
+        if (m != null && m.notes.isNotEmpty()) r.addView(accentButton("אקורדים") { showHarmony(kind, t) }, LinearLayout.LayoutParams(WRAP_CONTENT, dp(38)).apply { marginEnd = dp(6) })
+        r.addView(button("⋮", Palette.SONG_SURFACE) { takeMenu(t) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f) }, LinearLayout.LayoutParams(dp(38), dp(38)))
+        return r
+    }
+
+    private fun analyseMelody(t: Take) {
+        val s = song ?: return
+        if (t.fileName in analysingMelody) return
+        analysingMelody.add(t.fileName)
+        renderPart(t.section)
+        val file = store.takeFile(s, t)
+        val bpm = s.bpm.toDouble()
+        Thread {
+            val m = try {
+                val pcm = TakeAudio.clip(file, act.cacheDir, 0.0, t.seconds)
+                MelodyAnalyzer.analyze(pcm, SynthMath.SR, bpm)
+            } catch (e: Exception) { null }
+            ui.post {
+                analysingMelody.remove(t.fileName)
+                if (song !== s) return@post
+                t.melodyNotes = m
+                save(); renderPart(t.section)
+                val k = t.section
+                if (m == null || m.notes.size < 3) toast("לא זיהיתי מספיק תווים. נסה לזמזם חזק וברור יותר, קרוב לטלפון")
+                else if (k != null) showHarmony(k, t)
+            }
+        }.start()
+    }
+
+    /** The key to harmonize in: the song's, or the one the melody's notes suggest. */
+    private fun melodyKey(m: Melody): Key {
+        song?.key?.let { return it }
+        val h = DoubleArray(12)
+        for (n in m.notes) h[((n.midi % 12) + 12) % 12] += n.len
+        m.notes.lastOrNull()?.let { h[((it.midi % 12) + 12) % 12] += 1.0 }
+        return KeyDetector.rank(h, false).firstOrNull()?.key ?: Key(0, ScaleType.MAJOR)
+    }
+
+    private fun showHarmony(kind: SectionKind, t: Take) {
+        val s = song ?: return
+        val m = t.melodyNotes ?: return
+        val key = melodyKey(m)
+        val spl = key.spelling
+        val sec = s.section(kind)
+        val ideas = Harmonizer.Variant.values().mapNotNull { Harmonizer.harmonize(m, key, it) }
+            .distinctBy { it.chords to it.beats }
+        val box = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(8)); setBackgroundColor(Palette.SONG_BG) }
+        box.addView(text("סולם ${key.name()}${if (s.key == null) " (לפי המנגינה)" else ""} · ${Math.round(m.bpm)} BPM · ${m.bars} תיבות", 13f, Palette.MUTED))
+        box.addView(text(m.notes.joinToString(" ") { spl.name(((it.midi % 12) + 12) % 12) }, 14f, Palette.TEXT).apply { textDirection = View.TEXT_DIRECTION_LTR; gravity = Gravity.START }, lp(4))
+        val playButtons = HashMap<String, Button>()
+        var dialog: AlertDialog? = null
+        fun refresh() {
+            for ((id, b) in playButtons) {
+                val on = looping == id
+                b.text = if (on) "■ עצור" else if (id.startsWith("mv:")) "▶ עם הקול שלך" else "▶ אקורדים + מנגינה"
+                b.background = rounded(if (on) Palette.SONG else Palette.SONG_SURFACE_2, 28)
+                b.setTextColor(if (on) Palette.ON_SONG else Palette.TEXT)
+            }
+        }
+        for ((i, idea) in ideas.withIndex()) {
+            val card = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12)); background = rounded(Palette.SONG_SURFACE, 14) }
+            val top = row()
+            top.addView(text(idea.title, 16f, Palette.TEXT, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            if (idea.eastern) top.addView(text(" מזרחי ", 12f, Palette.BG, true).apply { background = rounded(Palette.AMBER, 10); setPadding(dp(8), dp(2), dp(8), dp(2)) })
+            card.addView(top)
+            card.addView(text(BarText.of(idea.chords, idea.beats, spl), if (idea.chords.size > 6) 17f else 20f, Palette.SONG, true).apply { textDirection = View.TEXT_DIRECTION_LTR; gravity = Gravity.START }, lp(6))
+            card.addView(text(idea.why, 13f, Palette.MUTED), lp(4))
+            val btns = row()
+            val vid = "mv:$i"
+            val vb = button("") { if (looping == vid) stopLoop() else playWithVoice(vid, t, m, idea); refresh() }
+            playButtons[vid] = vb
+            btns.addView(vb, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+            val sid = "ms:$i"
+            val sb = button("") { if (looping == sid) stopLoop() else playWithSynthMelody(sid, m, idea); refresh() }
+            playButtons[sid] = sb
+            btns.addView(sb, LinearLayout.LayoutParams(0, dp(40), 1.1f))
+            card.addView(btns, lp(10))
+            val use = row()
+            fun done(msg: String) {
+                save(); renderPart(kind); updateHeader(); stopLoop(); dialog?.dismiss(); toast(msg)
+            }
+            if (sec.chords.isEmpty()) use.addView(accentButton("השתמש") { sec.setProgression(idea.chords, idea.beats); done("המהלך נכנס ל${kind.hebrew}") }, LinearLayout.LayoutParams(0, dp(40), 1f))
+            else {
+                use.addView(button("החלף") {
+                    makeDialog().setTitle("להחליף את המהלך ב${kind.hebrew}?")
+                        .setMessage(BarText.of(sec.chords, sec.beatList(), spl) + "\n←\n" + BarText.of(idea.chords, idea.beats, spl))
+                        .setPositiveButton("החלף") { _, _ -> sec.setProgression(idea.chords, idea.beats); done("המהלך ב${kind.hebrew} הוחלף") }
+                        .setNegativeButton("ביטול", null).show()
+                }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+                use.addView(accentButton("➕ הוסף בסוף") { sec.append(idea.chords, idea.beats); done("נוסף אחרי המהלך הקיים ב${kind.hebrew}") }, LinearLayout.LayoutParams(0, dp(40), 1.3f))
+            }
+            card.addView(use, lp(6))
+            box.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        }
+        if (ideas.isEmpty()) box.addView(text("לא הצלחתי להתאים אקורדים למנגינה הזו.", 14f, Palette.TEXT), lp(10))
+        box.addView(text("\"עם הקול שלך\" משמיע את ההקלטה שלך עם האקורדים. \"אקורדים + מנגינה\" מנגן את התווים שזוהו בפסנתר: כך שומעים אם הזיהוי נכון. אם המנגינה זזה מהתיבות, נסה להתחיל לשיר בדיוק על ה-1.", 12f, Palette.MUTED), lp(10))
+        refresh()
+        dialog = makeDialog().setTitle("אקורדים למנגינה · ${kind.hebrew}")
+            .setView(ScrollView(act).apply { addView(box) })
+            .setNegativeButton("סגור", null).create()
+        dialog.setOnDismissListener { if (looping?.let { it.startsWith("mv:") || it.startsWith("ms:") } == true) stopLoop() }
+        dialog.show()
+    }
+
+    /** Your recorded melody over the chords, looped, at the tempo it was sung in. */
+    private fun playWithVoice(id: String, t: Take, m: Melody, idea: Idea) {
+        val s = song ?: return
+        stopTake(); player.stop()
+        looping = id
+        val file = store.takeFile(s, t)
+        val piano = s.instrument == 1
+        val style = s.style; val drums = s.drums
+        player.playLoop {
+            val loop = SynthMath.progressionLoop(idea.chords, m.bpm, piano, idea.beats, style, drums)
+            try {
+                val from = maxOf(0.0, m.offset)
+                val voice = TakeAudio.clip(file, act.cacheDir, from, from + loop.size.toDouble() / SynthMath.SR)
+                // A negative offset: the recording started a little after beat 0
+                val shift = if (m.offset < 0) (-m.offset * SynthMath.SR).toInt() else 0
+                var peak = 0f
+                for (v in voice) peak = maxOf(peak, kotlin.math.abs(v))
+                val g = if (peak > 0) 0.9f / peak else 0f
+                val out = FloatArray(loop.size)
+                for (i in out.indices) {
+                    val vi = i - shift
+                    out[i] = loop[i] * 0.5f + (if (vi in voice.indices) voice[vi] * g else 0f) * 0.75f
+                }
+                out
+            } catch (e: Exception) { loop }
+        }
+    }
+
+    /** The melody as the app heard it, on piano, over the chords. */
+    private fun playWithSynthMelody(id: String, m: Melody, idea: Idea) {
+        val s = song ?: return
+        stopTake(); player.stop()
+        looping = id
+        val piano = s.instrument == 1
+        val style = s.style; val drums = s.drums
+        player.playLoop {
+            val loop = SynthMath.progressionLoop(idea.chords, m.bpm, piano, idea.beats, style, drums)
+            val mel = FloatArray(loop.size)
+            val beat = 60.0 / m.bpm
+            val lead = (0.012 * SynthMath.SR).toInt()
+            for (n in m.notes) {
+                var midi = n.midi
+                while (midi < 64) midi += 12
+                while (midi > 84) midi -= 12
+                val at = lead + (n.start * beat * SynthMath.SR).toInt()
+                if (at < mel.size) SynthMath.piano(mel, at, midi.toDouble(), n.len * beat * 0.95, 0.5)
+            }
+            var peak = 0f
+            for (v in mel) peak = maxOf(peak, kotlin.math.abs(v))
+            val g = if (peak > 0) 0.8f / peak else 0f
+            FloatArray(loop.size) { loop[it] * 0.55f + mel[it] * g * 0.6f }
         }
     }
 
@@ -923,11 +1311,24 @@ class SongsPage(
             return
         }
         val existing = s.sections.associate { it.kind to it.chords.toList() }
-        val ideas = IdeaGen.ideas(k, kind, existing)
+        val existingBeats = s.sections.associate { it.kind to it.beatList() }
+        val ideas = IdeaGen.ideas(k, kind, existing, existingBeats)
+        val sec = s.section(kind)
         val spl = k.spelling
         val prev = previousPart(kind)
         val box = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(8)); setBackgroundColor(Palette.SONG_BG) }
         box.addView(text("סולם ${k.name()} · ${s.bpm} BPM" + if (prev != null) " · ▶ המשך: סוף ה${prev.first.hebrew} שלך ואז הרעיון" else "", 13f, Palette.MUTED))
+        if (sec.chords.isNotEmpty()) {
+            val cur = LinearLayout(act).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = GradientDrawable().apply { setColor(Palette.SONG_SURFACE_2); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Palette.SONG) }
+            }
+            val tb = sec.beatList().sum()
+            cur.addView(text("עכשיו ב${kind.hebrew} (${sec.chords.size} אקורדים, ${if (tb % 4 == 0) "${tb / 4}" else "%.1f".format(tb / 4.0)} תיבות):", 12f, Palette.MUTED))
+            cur.addView(text(BarText.of(sec.chords, sec.beatList(), spl), 16f, Palette.TEXT, true).apply { textDirection = View.TEXT_DIRECTION_LTR; gravity = Gravity.START }, lp(2))
+            box.addView(cur, lp(8))
+        }
         val listBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
         box.addView(listBox, lp(8))
         val playButtons = HashMap<String, Button>()
@@ -938,7 +1339,7 @@ class SongsPage(
             for ((id, b) in playButtons) {
                 val on = looping == id
                 val cont = id.startsWith("cont:")
-                b.text = if (on) "■ עצור" else if (cont) "▶ המשך מה${prev?.first?.hebrew}" else "▶ לופ"
+                b.text = if (on) "■ עצור" else if (cont) "▶ המשך מה${prev?.first?.hebrew}" else if (id.startsWith("after:")) "▶ אחרי שלי" else "▶ לופ"
                 b.background = rounded(if (on) Palette.SONG else Palette.SONG_SURFACE_2, 28)
                 b.setTextColor(if (on) Palette.ON_SONG else Palette.TEXT)
             }
@@ -956,16 +1357,20 @@ class SongsPage(
                 val top = row()
                 top.addView(text(idea.title, 16f, Palette.TEXT, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
                 if (idea.eastern) top.addView(text(" מזרחי ", 12f, Palette.BG, true).apply { background = rounded(Palette.AMBER, 10); setPadding(dp(8), dp(2), dp(8), dp(2)) })
+                if (idea.newKey != null) top.addView(text(" סולם חדש ", 12f, Palette.ON_SONG, true).apply { background = rounded(Palette.SONG, 10); setPadding(dp(8), dp(2), dp(8), dp(2)) },
+                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(4) })
                 card.addView(top)
-                card.addView(text(idea.chords.joinToString("   ") { it.name(spl) }, 22f, Palette.SONG, true).apply {
+                card.addView(text(BarText.of(idea.chords, idea.beats, idea.newKey?.spelling ?: spl), if (idea.chords.size > 5) 18f else 22f, Palette.SONG, true).apply {
                     textDirection = View.TEXT_DIRECTION_LTR; gravity = Gravity.START
                 }, lp(6))
-                card.addView(text(idea.why, 13f, Palette.MUTED), lp(4))
+                val tb = idea.totalBeats
+                card.addView(text((if (tb % 4 == 0) "${tb / 4} תיבות" else "%.1f תיבות".format(tb / 4.0)) + " · " + idea.why, 13f, Palette.MUTED), lp(4))
+                // Listen: continuing your recording, alone, or after the chords already in the part
                 val btns = row()
                 if (prev != null) {
                     val id = "cont:$i"
                     val b = button("") {
-                        if (looping == id) stopLoop() else playContinuation(id, prev.second, idea.chords) { refreshIdeaButtons() }
+                        if (looping == id) stopLoop() else playContinuation(id, prev.second, idea.chords, idea.beats) { refreshIdeaButtons() }
                         refreshIdeaButtons()
                     }
                     playButtons[id] = b
@@ -973,26 +1378,52 @@ class SongsPage(
                 }
                 val lid = "idea:$i"
                 val lb = button("") {
-                    if (looping == lid) stopLoop() else startLoop(lid, idea.chords)
+                    if (looping == lid) stopLoop() else startLoop(lid, idea.chords, idea.beats)
                     refreshIdeaButtons()
                 }
                 playButtons[lid] = lb
-                btns.addView(lb, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
-                btns.addView(accentButton("השתמש") {
-                    val sec = s.section(kind)
-                    fun apply() {
-                        sec.chords.clear(); sec.chords.addAll(idea.chords)
-                        save(); renderPart(kind); updateHeader()
-                        stopLoop(); dialog?.dismiss()
-                        toast("המהלך נכנס ל${kind.hebrew}. עכשיו אפשר להקליט אותו.")
+                btns.addView(lb, LinearLayout.LayoutParams(0, dp(40), 1f))
+                if (sec.chords.isNotEmpty()) {
+                    val aid = "after:$i"
+                    val ab = button("") {
+                        if (looping == aid) stopLoop() else startLoop(aid, sec.chords + idea.chords, sec.beatList() + idea.beats)
+                        refreshIdeaButtons()
                     }
-                    if (sec.chords.isEmpty()) apply() else makeDialog().setTitle("להחליף את המהלך ב${kind.hebrew}?")
-                        .setMessage(sec.chords.joinToString(" ") { it.name(spl) } + "  ←  " + idea.chords.joinToString(" ") { it.name(spl) } +
-                            "\n(ההקלטות שלך נשארות)")
-                        .setPositiveButton("החלף") { _, _ -> apply() }
-                        .setNegativeButton("ביטול", null).show()
-                }, LinearLayout.LayoutParams(0, dp(40), 1f))
+                    playButtons[aid] = ab
+                    btns.addView(ab, LinearLayout.LayoutParams(0, dp(40), 1.2f).apply { marginStart = dp(6) })
+                }
                 card.addView(btns, lp(10))
+                // Use: replace the part's chords, or add after them
+                val use = row()
+                fun done(msg: String, reopen: Boolean) {
+                    save(); renderPart(kind); updateHeader()
+                    stopLoop(); dialog?.dismiss()
+                    toast(msg)
+                    // Stay in the ideas, so another one can be added after this one
+                    if (reopen) ui.post { showIdeas(kind) }
+                }
+                if (sec.chords.isEmpty()) {
+                    use.addView(accentButton("השתמש") {
+                        sec.setProgression(idea.chords, idea.beats)
+                        done("המהלך נכנס ל${kind.hebrew}. אפשר להוסיף אחריו עוד רעיון, או לסגור ולהקליט.", true)
+                    }, LinearLayout.LayoutParams(0, dp(40), 1f))
+                } else {
+                    use.addView(button("החלף") {
+                        makeDialog().setTitle("להחליף את המהלך ב${kind.hebrew}?")
+                            .setMessage(BarText.of(sec.chords, sec.beatList(), spl) + "\n←\n" + BarText.of(idea.chords, idea.beats, spl) +
+                                "\n(ההקלטות שלך נשארות)")
+                            .setPositiveButton("החלף") { _, _ ->
+                                sec.setProgression(idea.chords, idea.beats)
+                                done("המהלך ב${kind.hebrew} הוחלף", false)
+                            }
+                            .setNegativeButton("ביטול", null).show()
+                    }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+                    use.addView(accentButton("➕ הוסף בסוף") {
+                        sec.append(idea.chords, idea.beats)
+                        done("נוסף אחרי המהלך שלך: עכשיו ${sec.chords.size} אקורדים ב${kind.hebrew}", true)
+                    }, LinearLayout.LayoutParams(0, dp(40), 1.3f))
+                }
+                card.addView(use, lp(6))
                 listBox.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
             }
             shown = end
@@ -1006,15 +1437,16 @@ class SongsPage(
         if (prev == null && kind != SectionKind.VERSE)
             box.addView(text("טיפ: אחרי שתקליט את ה${SectionKind.VERSE.hebrew}, כל רעיון יוכל להתנגן כהמשך ישיר של ההקלטה שלך.", 12f, Palette.MUTED), lp(8))
         box.addView(text("ההצעות המסומנות \"מזרחי\" לוקחות אקורדים מחיג'אז, כורד ונהוונד הקרובים לסולם השיר.", 12f, Palette.MUTED), lp(8))
+        box.addView(text("\"➕ הוסף בסוף\" מוסיף את הרעיון אחרי המהלך הקיים, כך אפשר לבנות ${kind.hebrew} של 8 אקורדים ויותר. \"▶ אחרי שלי\" משמיע קודם את המהלך הקיים ואז את הרעיון. \"|\" מפריד בין תיבות.", 12f, Palette.MUTED), lp(6))
         dialog = makeDialog().setTitle("רעיונות ל${kind.hebrew}")
             .setView(ScrollView(act).apply { addView(box) })
             .setNegativeButton("סגור", null).create()
-        dialog.setOnDismissListener { if (looping?.startsWith("idea:") == true || looping?.startsWith("cont:") == true) stopLoop() }
+        dialog.setOnDismissListener { if (looping?.let { it.startsWith("idea:") || it.startsWith("cont:") || it.startsWith("after:") } == true) stopLoop() }
         dialog.show()
     }
 
     /** The last two bars of your recording, then the idea twice, at your tempo and on the bar. */
-    private fun playContinuation(id: String, take: Take, chords: List<Chord>, onDone: () -> Unit) {
+    private fun playContinuation(id: String, take: Take, chords: List<Chord>, beats: List<Int>, onDone: () -> Unit) {
         val s = song ?: return
         val a = take.analysis ?: return
         stopTake()
@@ -1030,8 +1462,8 @@ class SongsPage(
             try {
                 val (start, end) = Continuation.window(duration, bpm, firstBeat, starts)
                 val clip = TakeAudio.clip(file, act.cacheDir, start, end)
-                val loop = SynthMath.progressionLoop(chords, bpm, piano)
-                Continuation.mix(clip, ((end - start) * SynthMath.SR).toInt(), loop, 2)
+                val loop = SynthMath.progressionLoop(chords, bpm, piano, beats, s.style, s.drums)
+                Continuation.mix(clip, ((end - start) * SynthMath.SR).toInt(), loop, if (beats.sum() > 16) 1 else 2)
             } catch (e: Exception) {
                 ui.post { toast("לא הצלחתי לקרוא את ההקלטה") }
                 FloatArray(1)
@@ -1080,7 +1512,8 @@ class SongsPage(
 
     /** Page hidden or app in background: stop sound, keep a recording that is in progress safe. */
     fun pause() {
-        if (isBusy) finishRecording()
+        cancelCountIn()
+        if (recorder?.isRecording == true) finishRecording()
         flushText()
         stopAll()
     }

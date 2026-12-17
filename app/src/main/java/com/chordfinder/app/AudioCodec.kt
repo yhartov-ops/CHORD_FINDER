@@ -180,6 +180,44 @@ object Progressions {
         }
         return seq.take(max)
     }
+
+    /**
+     * Like [fromAnalysis], with how long each chord was played, in beats at [bpm]
+     * (rounded to 1, 2, 3, 4, 6 or 8). Without a tempo every chord is one bar.
+     */
+    fun fromAnalysisTimed(a: SongAnalysis, bpm: Double, max: Int = 12): Pair<List<Chord>, List<Int>> {
+        val beat = if (bpm > 0) 60.0 / bpm else 0.0
+        val minLen = if (beat > 0) minOf(0.6, beat * 0.75) else 0.6
+        val chords = ArrayList<Chord>()
+        val secs = ArrayList<Double>()
+        for (c in a.chords) {
+            val d = c.end - c.start
+            if (d < minLen) { if (secs.isNotEmpty()) secs[secs.size - 1] += d; continue }
+            if (chords.lastOrNull() == c.chord) secs[secs.size - 1] += d else { chords.add(c.chord); secs.add(d) }
+        }
+        if (chords.isEmpty()) return chords to emptyList()
+        fun quant(d: Double): Int {
+            if (beat <= 0) return 4
+            val b = d / beat
+            return intArrayOf(1, 2, 3, 4, 6, 8).minByOrNull { kotlin.math.abs(kotlin.math.ln(b / it)) } ?: 4
+        }
+        var n = minOf(max, chords.size)
+        if (chords.size > 2) {
+            for (p in 2..minOf(max, chords.size / 2)) {
+                var same = 0
+                var cnt = 0
+                for (i in p until chords.size) { cnt++; if (chords[i] == chords[i - p]) same++ }
+                if (cnt > 0 && same.toDouble() / cnt >= 0.75) { n = p; break }
+            }
+        }
+        // Average each chord's length over the repeats of the pattern (the first round may be cut)
+        val beats = (0 until n).map { i ->
+            val reps = (i until chords.size step n).filter { chords[it] == chords[i] }.map { secs[it] }
+            val inner = if (reps.size > 2) reps.drop(1).dropLast(1) else reps
+            quant(inner.average())
+        }
+        return chords.take(n) to beats
+    }
 }
 
 /** Everything the app learns from a take: chords as played, and tempo with the beat grid. */
