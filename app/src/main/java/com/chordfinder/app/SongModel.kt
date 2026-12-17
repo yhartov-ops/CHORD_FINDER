@@ -212,6 +212,51 @@ class Song(val id: String) {
 class SongStore(root: File) {
     val dir = File(root, "mysongs").apply { mkdirs() }
 
+    /** Everything in My Songs (texts and recordings) as one zip, written to [out]. Returns the song count. */
+    fun backup(out: java.io.OutputStream): Int {
+        var n = 0
+        java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(out)).use { z ->
+            for (d in dir.listFiles() ?: emptyArray()) {
+                if (!d.isDirectory || !File(d, "song.txt").exists()) continue
+                n++
+                for (f in d.listFiles() ?: emptyArray()) {
+                    if (!f.isFile) continue
+                    z.putNextEntry(java.util.zip.ZipEntry("mysongs/${d.name}/${f.name}"))
+                    f.inputStream().use { it.copyTo(z) }
+                    z.closeEntry()
+                }
+            }
+        }
+        return n
+    }
+
+    /**
+     * Restores a backup made by [backup]. Songs that are already here are kept; songs from
+     * the backup are added (a song with the same id is replaced only if [replace]). Returns the songs added.
+     */
+    fun restore(input: java.io.InputStream, replace: Boolean = false): Int {
+        val added = HashSet<String>()
+        val skip = HashSet<String>()
+        java.util.zip.ZipInputStream(java.io.BufferedInputStream(input)).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                val parts = e.name.split('/')
+                // Only "mysongs/<id>/<file>", with safe names
+                if (e.isDirectory || parts.size != 3 || parts[0] != "mysongs" ||
+                    !parts[1].matches(Regex("[A-Za-z0-9_\\-]+")) || !parts[2].matches(Regex("[A-Za-z0-9_.\\-]+"))) continue
+                val id = parts[1]
+                if (id in skip) continue
+                val folder = File(dir, id)
+                if (id !in added) {
+                    if (folder.exists() && !replace) { skip.add(id); continue }
+                    folder.mkdirs(); added.add(id)
+                }
+                File(folder, parts[2]).outputStream().use { z.copyTo(it) }
+            }
+        }
+        return added.count { File(File(dir, it), "song.txt").exists() }
+    }
+
     fun list(): List<Song> = (dir.listFiles() ?: emptyArray())
         .filter { it.isDirectory }
         .mapNotNull { d -> File(d, "song.txt").takeIf { it.exists() }?.let { Song.parse(d.name, it.readText()) } }

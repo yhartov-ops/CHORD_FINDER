@@ -156,6 +156,10 @@ class SongsPage(
         head.addView(search, LinearLayout.LayoutParams(MATCH_PARENT, dp(46)).apply { topMargin = dp(12) })
         storageText = text("", 12f, Palette.MUTED)
         head.addView(storageText, lp(8))
+        val br = row()
+        br.addView(button("גיבוי השירים") { startBackup() }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) })
+        br.addView(button("שחזור מגיבוי") { startRestore() }, LinearLayout.LayoutParams(0, dp(42), 1f))
+        head.addView(br, lp(8))
         listBox.addView(head)
         listBox.addView(rowsBox, lp(12))
         refreshList()
@@ -1495,7 +1499,43 @@ class SongsPage(
 
     // ---------- Activity plumbing ----------
 
+    private fun startBackup() {
+        flushText()
+        val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        act.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, "ChordFinder-songs-$day.zip")
+        }, REQ_BACKUP)
+    }
+
+    private fun startRestore() {
+        act.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }, REQ_RESTORE)
+    }
+
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == REQ_BACKUP || requestCode == REQ_RESTORE) {
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null) return true
+            Thread {
+                val msg = try {
+                    if (requestCode == REQ_BACKUP) {
+                        val n = act.contentResolver.openOutputStream(uri, "w")?.use { store.backup(it) } ?: 0
+                        "נשמר גיבוי של $n שירים (כולל ההקלטות)"
+                    } else {
+                        val n = act.contentResolver.openInputStream(uri)?.use { store.restore(it) } ?: 0
+                        if (n == 0) "לא נמצאו בגיבוי שירים חדשים" else "שוחזרו $n שירים"
+                    }
+                } catch (e: Exception) {
+                    if (requestCode == REQ_BACKUP) "הגיבוי נכשל" else "לא הצלחתי לקרוא את קובץ הגיבוי"
+                }
+                ui.post { toast(msg); refreshList() }
+            }.start()
+            return true
+        }
         if (requestCode != REQ_EXPORT) return false
         val src = exportSource
         exportSource = null
@@ -1528,5 +1568,7 @@ class SongsPage(
 
     companion object {
         const val REQ_EXPORT = 51
+        const val REQ_BACKUP = 52
+        const val REQ_RESTORE = 53
     }
 }

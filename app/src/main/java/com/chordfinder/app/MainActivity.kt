@@ -334,7 +334,7 @@ class MainActivity : Activity() {
             "זיהוי אוטומטי של מקאמים ומודוסים: " + if (auto) "פועל" else "כבוי"
         )
         dialog()
-            .setTitle("הגדרות")
+            .setTitle("הגדרות · גרסה " + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }))
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> chooseTheme()
