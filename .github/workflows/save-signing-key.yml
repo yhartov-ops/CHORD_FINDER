@@ -1,0 +1,30 @@
+name: Save signing key
+
+# Run once by hand (Actions > Save signing key > Run workflow) after a build.
+# It packs the key that signed the last build into an artifact for one day, so it can be
+# stored as the repository secret SIGNING_KEY. Delete the artifact right after.
+on:
+  workflow_dispatch:
+
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      - name: Pack the key
+        run: |
+          if [ ! -f ~/.android/debug.keystore ]; then
+            echo "No key found: run 'Build APK' first, then run this again."
+            exit 1
+          fi
+          base64 -w0 ~/.android/debug.keystore > signing-key.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signing-key
+          path: signing-key.txt
+          retention-days: 1
