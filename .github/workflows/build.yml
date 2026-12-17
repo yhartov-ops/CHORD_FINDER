@@ -10,8 +10,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      HAS_SIGNING_KEY: ${{ secrets.SIGNING_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -32,12 +30,17 @@ jobs:
 
       # The signing key kept as a repository secret (never expires). Without it the cached key is used.
       - name: Use the saved signing key
-        if: env.HAS_SIGNING_KEY == 'true'
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          mkdir -p ~/.android
-          echo "$SIGNING_KEY" | base64 -d > ~/.android/debug.keystore
+          if [ -n "$SIGNING_KEY" ]; then
+            mkdir -p ~/.android
+            echo "$SIGNING_KEY" | base64 -d > ~/.android/debug.keystore
+            echo "HAS_SIGNING_KEY=true" >> "$GITHUB_ENV"
+            echo "Signing with the saved key (secret SIGNING_KEY)"
+          else
+            echo "No SIGNING_KEY secret: signing with the cached key"
+          fi
 
       - name: Build
         run: gradle assembleDebug --no-daemon
