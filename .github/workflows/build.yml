@@ -1,33 +1,52 @@
-plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-}
+name: Build APK
 
-android {
-    namespace = "com.chordfinder.app"
-    compileSdk = 34
+on:
+  push:
+  workflow_dispatch:
 
-    defaultConfig {
-        applicationId = "com.chordfinder.app"
-        minSdk = 24
-        targetSdk = 34
-        // The GitHub build number: every build is a newer version, shown in Settings
-        val build = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionCode = build
-        versionName = "1.$build"
-    }
+permissions:
+  contents: write
 
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-        }
-    }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      HAS_SIGNING_KEY: ${{ secrets.SIGNING_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
 
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      # Keeps the same signing key between builds, so updates install over the old version
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      # The signing key kept as a repository secret (never expires). Without it the cached key is used.
+      - name: Use the saved signing key
+        if: env.HAS_SIGNING_KEY == 'true'
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          mkdir -p ~/.android
+          echo "$SIGNING_KEY" | base64 -d > ~/.android/debug.keystore
+
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk ChordFinder.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: ChordFinder build ${{ github.run_number }}
+          files: ChordFinder.apk
