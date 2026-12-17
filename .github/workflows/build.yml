@@ -50,3 +50,27 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: ChordFinder build ${{ github.run_number }}
           files: ChordFinder.apk
+
+      # Until the SIGNING_KEY secret is set: the key that signed this APK, for one day,
+      # to be stored as that secret (then delete this artifact).
+      - name: Pack the signing key
+        if: env.HAS_SIGNING_KEY != 'true'
+        run: |
+          KS=""
+          for f in ~/.android/debug.keystore "$ANDROID_USER_HOME/debug.keystore" ~/.config/.android/debug.keystore; do
+            if [ -f "$f" ]; then KS="$f"; break; fi
+          done
+          if [ -z "$KS" ]; then
+            echo "Signing key not found. Found these:"
+            find ~ -name "debug.keystore" 2>/dev/null
+            exit 1
+          fi
+          echo "Key: $KS"
+          base64 -w0 "$KS" > signing-key.txt
+
+      - uses: actions/upload-artifact@v4
+        if: env.HAS_SIGNING_KEY != 'true'
+        with:
+          name: signing-key
+          path: signing-key.txt
+          retention-days: 1
