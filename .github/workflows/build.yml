@@ -1,49 +1,33 @@
-name: Build APK
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
 
-on:
-  push:
-  workflow_dispatch:
+android {
+    namespace = "com.chordfinder.app"
+    compileSdk = 34
 
-permissions:
-  contents: write
+    defaultConfig {
+        applicationId = "com.chordfinder.app"
+        minSdk = 24
+        targetSdk = 34
+        // The GitHub build number: every build is a newer version, shown in Settings
+        val build = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionCode = build
+        versionName = "1.$build"
+    }
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
-      - uses: actions/cache@v4
-        with:
-          path: ci-keystore
-          key: ci-keystore-v1
-
-      - name: Create signing key (first build only)
-        run: |
-          if [ ! -f ci-keystore/debug.jks ]; then
-            mkdir -p ci-keystore
-            keytool -genkeypair -keystore ci-keystore/debug.jks -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-      - name: Build
-        env:
-          CI_KEYSTORE: ${{ github.workspace }}/ci-keystore/debug.jks
-        run: gradle assembleDebug --no-daemon
-
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk ChordFinder.apk
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-${{ github.run_number }}
-          name: ChordFinder build ${{ github.run_number }}
-          files: ChordFinder.apk
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
