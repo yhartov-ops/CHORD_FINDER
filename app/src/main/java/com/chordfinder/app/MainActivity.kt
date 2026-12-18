@@ -334,7 +334,7 @@ class MainActivity : Activity() {
             "זיהוי אוטומטי של מקאמים ומודוסים: " + if (auto) "פועל" else "כבוי"
         )
         dialog()
-            .setTitle("הגדרות · גרסה " + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }))
+            .setTitle("הגדרות · גרסה " + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }) + " · חתימה " + signatureId())
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> chooseTheme()
@@ -462,6 +462,14 @@ class MainActivity : Activity() {
     private fun playGuitar(v: GuitarVoicing) = player.play { SynthMath.guitarChord(v) }
 
     private fun playPianoChord(c: Chord) = player.play { SynthMath.pianoChord(c) }
+
+    /** The first 6 hex digits of the app's signing certificate (SHA-256), as in the release name. */
+    @Suppress("DEPRECATION")
+    private fun signatureId(): String = try {
+        val sig = packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNATURES).signatures?.firstOrNull()
+        if (sig == null) "?" else java.security.MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+            .take(3).joinToString("") { "%02X".format(it) }
+    } catch (e: Exception) { "?" }
 
     // ---------- Chord search ----------
 
