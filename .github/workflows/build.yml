@@ -22,25 +22,18 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      # Keeps the same signing key between builds, so updates install over the old version
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: debug-keystore-v1
-
-      # The signing key kept as a repository secret (never expires). Without it the cached key is used.
+      # The fixed signing key (repository secret SIGNING_KEY) as a file the build signs with
       - name: Use the saved signing key
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          if [ -n "$SIGNING_KEY" ]; then
-            mkdir -p ~/.android
-            echo "$SIGNING_KEY" | base64 -d > ~/.android/debug.keystore
-            echo "HAS_SIGNING_KEY=true" >> "$GITHUB_ENV"
-            echo "Signing with the saved key (secret SIGNING_KEY)"
-          else
-            echo "No SIGNING_KEY secret: signing with the cached key"
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The SIGNING_KEY secret is missing: the APK would not install as an update."
+            exit 1
           fi
+          echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/signing.keystore"
+          echo "SIGNING_KEYSTORE=$RUNNER_TEMP/signing.keystore" >> "$GITHUB_ENV"
+          keytool -list -keystore "$RUNNER_TEMP/signing.keystore" -storepass android | grep -i "SHA-256" || true
 
       - name: Build
         run: gradle assembleDebug --no-daemon
@@ -48,32 +41,17 @@ jobs:
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk ChordFinder.apk
 
+      # The signature's fingerprint: the same in every release = updates install
+      - name: Signature fingerprint
+        run: |
+          SIGNER=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)apksigner
+          FP=$($SIGNER verify --print-certs ChordFinder.apk | grep -i "SHA-256 digest" | head -1 | awk '{print $NF}')
+          echo "Signature: $FP"
+          echo "FP=${FP:0:6}" >> "$GITHUB_ENV"
+
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: ChordFinder build ${{ github.run_number }}
+          name: ChordFinder build ${{ github.run_number }} (חתימה ${{ env.FP }})
+          body: "גרסה 1.${{ github.run_number }} · חתימה ${{ env.FP }}. אם החתימה שווה לזו שבהגדרות האפליקציה, העדכון יותקן מעל הקיימת."
           files: ChordFinder.apk
-
-      # Until the SIGNING_KEY secret is set: the key that signed this APK, for one day,
-      # to be stored as that secret (then delete this artifact).
-      - name: Pack the signing key
-        if: env.HAS_SIGNING_KEY != 'true'
-        run: |
-          KS=""
-          for f in ~/.android/debug.keystore "$ANDROID_USER_HOME/debug.keystore" ~/.config/.android/debug.keystore; do
-            if [ -f "$f" ]; then KS="$f"; break; fi
-          done
-          if [ -z "$KS" ]; then
-            echo "Signing key not found. Found these:"
-            find ~ -name "debug.keystore" 2>/dev/null
-            exit 1
-          fi
-          echo "Key: $KS"
-          base64 -w0 "$KS" > signing-key.txt
-
-      - uses: actions/upload-artifact@v4
-        if: env.HAS_SIGNING_KEY != 'true'
-        with:
-          name: signing-key
-          path: signing-key.txt
-          retention-days: 1
