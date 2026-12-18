@@ -11,8 +11,10 @@ android {
         applicationId = "com.chordfinder.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // The GitHub build number: every build is a newer version, shown in Settings
+        val build = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionCode = build
+        versionName = "1.$build"
     }
 
     buildTypes {

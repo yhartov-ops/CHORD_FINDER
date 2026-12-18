@@ -29,7 +29,19 @@ enum class Quality(
     ADD9("add9", intArrayOf(0, 4, 7, 14), 0.90, "add9", false),
     NINE("9", intArrayOf(0, 4, 7, 10, 14), 0.90, "דומיננט 9", false),
     MAJ9("maj9", intArrayOf(0, 4, 7, 11, 14), 0.90, "מז'ור 9", false),
-    MIN9("m9", intArrayOf(0, 3, 7, 10, 14), 0.90, "מינור 9", false);
+    MIN9("m9", intArrayOf(0, 3, 7, 10, 14), 0.90, "מינור 9", false),
+    POWER("5", intArrayOf(0, 7), 0.85, "פאוור (בלי טרצה)", false),
+    MADD9("m(add9)", intArrayOf(0, 3, 7, 14), 0.90, "מינור add9", false),
+    ADD11("add11", intArrayOf(0, 4, 7, 17), 0.88, "add11", false),
+    SIXNINE("6/9", intArrayOf(0, 4, 9, 14), 0.88, "6/9", false),
+    SEVB5("7b5", intArrayOf(0, 4, 6, 10), 0.88, "דומיננט 7 עם 5 מונמכת", false),
+    AUG7("7#5", intArrayOf(0, 4, 8, 10), 0.88, "דומיננט 7 מוגדל", false),
+    SEVB9("7b9", intArrayOf(0, 4, 10, 13), 0.88, "דומיננט 7 עם 9 מונמכת", false),
+    SEVS9("7#9", intArrayOf(0, 4, 10, 15), 0.88, "דומיננט 7 עם 9 מוגבהת", false),
+    ELEVEN("11", intArrayOf(0, 7, 10, 14, 17), 0.88, "דומיננט 11", false),
+    MIN11("m11", intArrayOf(0, 3, 10, 14, 17), 0.88, "מינור 11", false),
+    THIRTEEN("13", intArrayOf(0, 4, 10, 21), 0.88, "דומיננט 13", false),
+    SUS24("sus2sus4", intArrayOf(0, 2, 5, 7), 0.86, "sus2+sus4", false);
 
     val pcSet: Set<Int> get() = intervals.map { it % 12 }.toSet()
 }
@@ -52,7 +64,7 @@ class Spelling(private val names: Map<Int, String>, val flats: Boolean?) {
         names[p]?.let { return it }
         val natural = intArrayOf(0, 2, 4, 5, 7, 9, 11)
         val letters = "CDEFGAB"
-        val third = q.intervals.firstOrNull { it == 3 || it == 4 } ?: q.intervals.getOrNull(1) ?: 4
+        val third = q.intervals.firstOrNull { it == 3 || it == 4 } ?: q.intervals.getOrNull(1)?.takeIf { it < 7 } ?: 4
         val fifth = q.intervals.firstOrNull { it in 6..8 } ?: 7
         fun norm(d: Int): Int { var x = ((d % 12) + 12) % 12; if (x > 6) x -= 12; return x }
         var best: String? = null
@@ -413,36 +425,68 @@ object ChordParser {
         "" to Quality.MAJ, "maj" to Quality.MAJ, "M" to Quality.MAJ, "major" to Quality.MAJ,
         "m" to Quality.MIN, "min" to Quality.MIN, "-" to Quality.MIN, "minor" to Quality.MIN,
         "dim" to Quality.DIM, "°" to Quality.DIM, "o" to Quality.DIM,
-        "aug" to Quality.AUG, "+" to Quality.AUG, "#5" to Quality.AUG,
+        "aug" to Quality.AUG, "+" to Quality.AUG, "#5" to Quality.AUG, "+5" to Quality.AUG,
         "7" to Quality.DOM7, "dom7" to Quality.DOM7,
-        "maj7" to Quality.MAJ7, "M7" to Quality.MAJ7, "Δ" to Quality.MAJ7, "Δ7" to Quality.MAJ7, "ma7" to Quality.MAJ7,
+        "maj7" to Quality.MAJ7, "M7" to Quality.MAJ7, "Δ" to Quality.MAJ7, "Δ7" to Quality.MAJ7, "ma7" to Quality.MAJ7, "7M" to Quality.MAJ7,
         "m7" to Quality.MIN7, "min7" to Quality.MIN7, "-7" to Quality.MIN7,
-        "m7b5" to Quality.M7B5, "ø" to Quality.M7B5, "ø7" to Quality.M7B5, "min7b5" to Quality.M7B5, "-7b5" to Quality.M7B5,
+        "m7b5" to Quality.M7B5, "ø" to Quality.M7B5, "ø7" to Quality.M7B5, "min7b5" to Quality.M7B5, "-7b5" to Quality.M7B5, "m7-5" to Quality.M7B5,
         "dim7" to Quality.DIM7, "°7" to Quality.DIM7, "o7" to Quality.DIM7,
         "m(maj7)" to Quality.MMAJ7, "mmaj7" to Quality.MMAJ7, "mM7" to Quality.MMAJ7, "minmaj7" to Quality.MMAJ7,
         "maj7#5" to Quality.AUGMAJ7, "+maj7" to Quality.AUGMAJ7, "augmaj7" to Quality.AUGMAJ7,
         "sus4" to Quality.SUS4, "sus" to Quality.SUS4, "sus2" to Quality.SUS2,
         "7sus4" to Quality.SEVSUS4, "7sus" to Quality.SEVSUS4,
         "6" to Quality.SIX, "maj6" to Quality.SIX, "m6" to Quality.MIN6, "min6" to Quality.MIN6,
-        "add9" to Quality.ADD9, "add2" to Quality.ADD9,
-        "9" to Quality.NINE, "maj9" to Quality.MAJ9, "M9" to Quality.MAJ9, "m9" to Quality.MIN9, "min9" to Quality.MIN9
+        "add9" to Quality.ADD9, "add2" to Quality.ADD9, "(add9)" to Quality.ADD9,
+        "9" to Quality.NINE, "maj9" to Quality.MAJ9, "M9" to Quality.MAJ9, "m9" to Quality.MIN9, "min9" to Quality.MIN9,
+        "5" to Quality.POWER, "(no3)" to Quality.POWER, "no3" to Quality.POWER,
+        "m(add9)" to Quality.MADD9, "madd9" to Quality.MADD9, "madd2" to Quality.MADD9, "m(add2)" to Quality.MADD9, "minadd9" to Quality.MADD9,
+        "add11" to Quality.ADD11, "add4" to Quality.ADD11,
+        "6/9" to Quality.SIXNINE, "69" to Quality.SIXNINE, "6add9" to Quality.SIXNINE,
+        "7b5" to Quality.SEVB5, "7-5" to Quality.SEVB5, "7(b5)" to Quality.SEVB5,
+        "7#5" to Quality.AUG7, "7+5" to Quality.AUG7, "aug7" to Quality.AUG7, "+7" to Quality.AUG7, "7(#5)" to Quality.AUG7, "7+" to Quality.AUG7,
+        "7b9" to Quality.SEVB9, "7-9" to Quality.SEVB9, "7(b9)" to Quality.SEVB9,
+        "7#9" to Quality.SEVS9, "7+9" to Quality.SEVS9, "7(#9)" to Quality.SEVS9,
+        "11" to Quality.ELEVEN, "m11" to Quality.MIN11, "min11" to Quality.MIN11,
+        "13" to Quality.THIRTEEN,
+        "sus2sus4" to Quality.SUS24, "sus24" to Quality.SUS24, "sus42" to Quality.SUS24
     )
     private val LETTER_PC = mapOf('C' to 0, 'D' to 2, 'E' to 4, 'F' to 5, 'G' to 7, 'A' to 9, 'B' to 11)
 
+    // Hebrew note names and words, longest first
+    private val HEBREW = listOf(
+        "סול" to "G", "דו" to "C", "רה" to "D", "מי" to "E", "פה" to "F", "פא" to "F", "לה" to "A", "סי" to "B"
+    )
+
+    /**
+     * The typed text in the usual form: "Bflat5", "B♭5", "סי במול 5" → "Bb5"; "F sharp m" → "F#m";
+     * "לה מינור" → "Am". A slash bass ("C/G") is dropped.
+     */
+    fun normalize(input: String): String {
+        var s = input.trim()
+        for ((he, en) in HEBREW) if (s.startsWith(he)) { s = en + s.substring(he.length); break }
+        s = s.replace(Regex("(?i)\\s*-?\\s*flat"), "b").replace(Regex("(?i)\\s*-?\\s*sharp"), "#")
+            .replace("במול", "b").replace("בֶּמוֹל", "b").replace("דיאז", "#")
+            .replace("מינור", "m").replace("מז'ור", "").replace("מז׳ור", "").replace("מזור", "")
+            .replace('♯', '#').replace('♭', 'b').replace(" ", "")
+        // Slash chord: keep the chord, drop the bass (but "6/9" is a chord name)
+        val slash = Regex("/([A-Ga-g][#b]?)$").find(s)
+        if (slash != null && !s.endsWith("6/9")) s = s.substring(0, slash.range.first)
+        return s
+    }
+
     fun parse(input: String): Chord? {
-        val s = input.trim().replace(" ", "").replace('♯', '#').replace('♭', 'b')
+        val s = normalize(input)
         if (s.isEmpty()) return null
         val letter = s[0].uppercaseChar()
         var pc = LETTER_PC[letter] ?: return null
         var i = 1
         while (i < s.length && (s[i] == '#' || s[i] == 'b')) {
-            // "Bb" is B-flat, but in "Cb5"-like typos we still read b as flat
             pc += if (s[i] == '#') 1 else -1
             i++
         }
         val suffix = s.substring(i)
         val q = SUFFIXES[suffix]
-            ?: SUFFIXES.entries.firstOrNull { it.key.equals(suffix, ignoreCase = true) && it.key != "M" }?.value
+            ?: SUFFIXES.entries.firstOrNull { it.key.equals(suffix, ignoreCase = true) && it.key != "M" && it.key != "M7" && it.key != "M9" }?.value
             ?: return null
         return Chord(((pc % 12) + 12) % 12, q)
     }

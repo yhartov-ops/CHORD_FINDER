@@ -29,6 +29,7 @@ object GuitarChords {
 
     /** Best voicings first, spread over different areas of the neck. */
     fun voicings(chord: Chord, max: Int = 6): List<GuitarVoicing> {
+        if (chord.quality == Quality.POWER) return powerChords(chord.root).take(max)
         val all = cache.getOrPut(chord) { search(chord) }
         val picked = ArrayList<GuitarVoicing>()
         for (v in all) {
@@ -40,6 +41,18 @@ object GuitarChords {
             if (picked.size >= max) break
         }
         return picked
+    }
+
+    /** The classic power-chord shapes: root on the low E, A or D string, with the fifth (and octave). */
+    private fun powerChords(root: Int): List<GuitarVoicing> {
+        val e = ((root - 4) % 12 + 12) % 12
+        val a = ((root - 9) % 12 + 12) % 12
+        val d = ((root - 2) % 12 + 12) % 12
+        return listOf(
+            GuitarVoicing(intArrayOf(e, e + 2, e + 2, X, X, X), cost = 0.0),
+            GuitarVoicing(intArrayOf(X, a, a + 2, a + 2, X, X), cost = 0.1),
+            GuitarVoicing(intArrayOf(X, X, d, d + 2, d + 3, X), cost = 0.2)
+        ).sortedBy { it.frets.filter { f -> f >= 0 }.maxOrNull() ?: 0 }
     }
 
     private fun search(chord: Chord): List<GuitarVoicing> {

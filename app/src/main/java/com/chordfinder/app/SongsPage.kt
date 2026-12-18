@@ -1019,13 +1019,18 @@ class SongsPage(
         val spl = sp()
         val box = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(10), dp(20), dp(4)) }
         val input = EditText(act).apply {
-            hint = "למשל Am7, F#, Bbmaj7"
+            hint = "Am7, F#, B♭5, Dsus4…"
             setText(current?.name(spl) ?: "")
             setSingleLine(true)
             textDirection = View.TEXT_DIRECTION_LTR
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         }
-        box.addView(input)
+        val inRow = ltrRow()
+        inRow.addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        for (sign in listOf("♭", "♯")) inRow.addView(button(sign) {
+            input.text.insert(input.selectionStart.coerceAtLeast(0), if (sign == "♭") "b" else "#")
+        }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f) }, LinearLayout.LayoutParams(dp(44), dp(42)).apply { marginStart = dp(4) })
+        box.addView(inRow)
         val quick = LinkedHashSet<Chord>()
         if (k != null) {
             for ((_, triad, seventh) in k.diatonic()) { quick.add(triad); if (seventh.quality == Quality.DOM7) quick.add(seventh) }

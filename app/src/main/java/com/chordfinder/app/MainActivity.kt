@@ -471,11 +471,11 @@ class MainActivity : Activity() {
         if (chord == null) {
             searchError.visibility = View.VISIBLE
             searchError.text = if (text.isBlank()) "הקלד שם אקורד, למשל Am או F#7"
-            else "לא זיהיתי את \"$text\". דוגמאות: Am, F#7, Bbmaj7, Cdim, Gsus4, Em7b5, D9"
+            else "לא זיהיתי את \"$text\". דוגמאות: Am, F#7, B♭maj7, A5, Cdim, Gsus4, Em7b5, D9, C/G. במול: כפתור ♭ או האות b (Bb5)"
             return
         }
         searchError.visibility = View.GONE
-        val afterLetter = text.trim().drop(1)
+        val afterLetter = ChordParser.normalize(text).drop(1)
         selectedSpelling = when {
             afterLetter.startsWith("b") || afterLetter.startsWith("♭") -> Spelling(emptyMap(), true)
             afterLetter.startsWith("#") || afterLetter.startsWith("♯") -> Spelling(emptyMap(), false)
@@ -865,7 +865,7 @@ class MainActivity : Activity() {
         detail.addView(text("חיפוש אקורד", 13f, Palette.MUTED))
         val searchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         searchInput = EditText(this).apply {
-            hint = "למשל Am7 או F#"
+            hint = "Am7, F#, B♭5…"
             setHintTextColor(Palette.MUTED)
             setTextColor(Palette.TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
@@ -882,7 +882,15 @@ class MainActivity : Activity() {
                 } else false
             }
         }
-        searchRow.addView(searchInput, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
+        searchRow.addView(searchInput, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) })
+        // Flat and sharp signs are hard to find on a phone keyboard
+        for (sign in listOf("♭", "♯")) {
+            val b = smallButton(sign) {
+                val st = searchInput.selectionStart.coerceAtLeast(0)
+                searchInput.text.insert(st, if (sign == "♭") "b" else "#")
+            }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f) }
+            searchRow.addView(b, LinearLayout.LayoutParams(dp(44), dp(48)).apply { marginEnd = dp(6) })
+        }
         val go = smallButton("הצג") { searchChord() }.apply {
             background = pill(Palette.AMBER)
             setTextColor(Palette.BG)
