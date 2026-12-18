@@ -150,9 +150,26 @@ class GuitarView(context: Context) : View(context) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; color = Palette.TEXT }
 
+    /** Called when two fingers touch the diagram (pinch): opens the zoom view. */
+    var onPinch: (() -> Unit)? = null
+
+    override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+        if (e.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN && onPinch != null) {
+            parent?.requestDisallowInterceptTouchEvent(true)
+            cancelLongPress()
+            onPinch?.invoke()
+            return true
+        }
+        return super.onTouchEvent(e)
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        setMeasuredDimension(w, (w * 1.28f).toInt())
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        // In a tall frame (the zoom view) fit the height too
+        val byW = (w * 1.28f).toInt()
+        if (MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED && h > 0 && byW > h) setMeasuredDimension((h / 1.28f).toInt(), h)
+        else setMeasuredDimension(w, byW)
     }
 
     override fun onDraw(canvas: Canvas) {

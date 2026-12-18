@@ -263,13 +263,16 @@ class MainActivity : Activity() {
             chordNotes = chord.quality.intervals.map { chord.root + it }.map { if (it > 23) it - 12 else it }
         }
         box.addView(piano, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
-        box.addView(text("גיטרה · הקש על תרשים כדי לשמוע אותו", 13f, Palette.MUTED), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
+        box.addView(text("גיטרה · הקשה לשמיעה · שתי אצבעות או לחיצה ארוכה להגדלה", 13f, Palette.MUTED), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutDirection = View.LAYOUT_DIRECTION_LTR }
         val vs = GuitarChords.voicings(chord, 3)
-        for (v in vs) row.addView(GuitarView(this).apply {
+        vs.forEachIndexed { i, v -> row.addView(GuitarView(this).apply {
             spelling = sp; rootPc = chord.root; voicing = v
             setOnClickListener { playGuitar(v) }
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            val zoom = { GuitarZoom.show(this@MainActivity, chord, vs, i, sp) { playGuitar(it) } }
+            onPinch = zoom
+            setOnLongClickListener { zoom(); true }
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
         repeat(3 - vs.size) { row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) }
         box.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
         val sound = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -665,6 +668,9 @@ class MainActivity : Activity() {
                 rootPc = chord.root
                 voicing = v
                 setOnClickListener { playGuitar(v) }
+                val zoom = { GuitarZoom.show(this@MainActivity, chord, all, i, sp) { playGuitar(it) } }
+                onPinch = zoom
+                setOnLongClickListener { zoom(); true }
             }
             row!!.addView(g, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }
