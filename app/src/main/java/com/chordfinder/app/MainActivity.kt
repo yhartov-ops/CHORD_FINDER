@@ -334,7 +334,8 @@ class MainActivity : Activity() {
         val auto = tracker.autoOtherScales
         val items = arrayOf(
             "ערכת צבעים…",
-            "זיהוי אוטומטי של מקאמים ומודוסים: " + if (auto) "פועל" else "כבוי"
+            "זיהוי אוטומטי של מקאמים ומודוסים: " + if (auto) "פועל" else "כבוי",
+            "מנוע ניתוח שיר שלם: " + if (prefs.getString("engine", Engines.CHORDFINDER) == Engines.TUNEBOX) "TuneBox" else "ChordFinder"
         )
         dialog()
             .setTitle("הגדרות · גרסה " + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }) + " · חתימה " + signatureId())
@@ -348,6 +349,17 @@ class MainActivity : Activity() {
                             if (!auto) "הזיהוי האוטומטי יכלול גם מקאמים ומודוסים"
                             else "הזיהוי האוטומטי יבחר רק בין מז'ור למינור. מקאמים זמינים בבחירה ידנית.",
                             Toast.LENGTH_LONG).show()
+                    }
+                    2 -> {
+                        val tb = prefs.getString("engine", Engines.CHORDFINDER) == Engines.TUNEBOX
+                        dialog().setTitle("מנוע ניתוח שיר שלם")
+                            .setSingleChoiceItems(arrayOf(
+                                "ChordFinder (מומלץ: מזהה גם מקאמים, דיוק גבוה יותר בבדיקות)",
+                                "TuneBox (המנוע מנגן TuneBox, להשוואה)"), if (tb) 1 else 0) { d, w ->
+                                prefs.edit().putString("engine", if (w == 1) Engines.TUNEBOX else Engines.CHORDFINDER).apply()
+                                d.dismiss()
+                                Toast.makeText(this, "חל על הניתוח הבא, של הקלטה או של שיר מהטלפון", Toast.LENGTH_SHORT).show()
+                            }.setNegativeButton("ביטול", null).show()
                     }
                 }
             }
@@ -735,6 +747,7 @@ class MainActivity : Activity() {
             },
             showChord = { c, sp -> showChordDialog(c, sp) },
             allowOtherScales = { tracker.autoOtherScales },
+            engine = { prefs.getString("engine", Engines.CHORDFINDER) ?: Engines.CHORDFINDER },
             makeDialog = { dialog() }
         )
         recordPage.view.visibility = View.GONE

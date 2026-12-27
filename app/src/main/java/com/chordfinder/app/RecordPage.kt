@@ -55,7 +55,9 @@ class RecordPage(
     private val keepScreenOn: (Boolean) -> Unit,
     private val showChord: (Chord, Spelling) -> Unit,
     private val allowOtherScales: () -> Boolean,
-    private val makeDialog: () -> AlertDialog.Builder
+    private val makeDialog: () -> AlertDialog.Builder,
+    /** Which engine analyses a whole song (Engines.CHORDFINDER or Engines.TUNEBOX). */
+    private val engine: () -> String = { Engines.CHORDFINDER }
 ) {
     val view = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
 
@@ -130,6 +132,9 @@ class RecordPage(
             "כי הוא רואה גם מה בא אחרי. ההקלטה נשמרת זמנית בלבד ונמחקת אוטומטית; אפשר לשמור את דף האקורדים.",
             13f, Palette.MUTED)
         rec.addView(recHint, lp(10))
+        rec.addView(button("📂  בחר שיר מהטלפון") { pickSong() }.apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f) },
+            LinearLayout.LayoutParams(MATCH_PARENT, dp(52)).apply { topMargin = dp(12) })
+        rec.addView(text("ניתוח של קובץ שמע (MP3, M4A, WAV, FLAC…) מדויק יותר מהקלטה, כי אין רעשי חדר. הקובץ עצמו לא משתנה; עותק זמני נמחק אוטומטית.", 13f, Palette.MUTED), lp(6))
         view.addView(rec)
 
         // Progress
@@ -295,7 +300,7 @@ class RecordPage(
         val other = allowOtherScales()
         Thread {
             val a = try {
-                SongRecorder.analyze(file, other) { p -> ui.post { progressBar.progress = (p * 100).toInt(); progressText.text = "מנתח את השיר… ${(p * 100).toInt()}%" } }
+                Engines.analyze(engine(), file, 44, SongRecorder.SR, other) { p -> ui.post { progressBar.progress = (p * 100).toInt(); progressText.text = "מנתח את השיר… ${(p * 100).toInt()}%" } }
             } catch (e: Exception) { null }
             ui.post {
                 analyzing = false
@@ -309,6 +314,68 @@ class RecordPage(
                 sheetName = null
                 show(a)
                 preparePlayer(file)
+            }
+        }.start()
+    }
+
+    // ---------- A song file from the phone ----------
+
+    private fun pickedFiles() = (act.cacheDir.listFiles() ?: emptyArray()).filter { it.name.startsWith("picked.") || it.name == "picked_pcm.raw" }
+
+    private fun pickSong() {
+        if (analyzing || recorder?.isRecording == true) return
+        act.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+        }, REQ_PICK)
+    }
+
+    private fun songPicked(uri: Uri) {
+        stopPlayer()
+        deleteAudio(false)
+        resultPanel.visibility = View.GONE
+        analysis = null
+        savedSheet = null
+        // The file's name (without the extension) becomes the sheet's name
+        var name = "שיר"
+        try {
+            act.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) name = c.getString(0) ?: name
+            }
+        } catch (_: Exception) {}
+        val ext = name.substringAfterLast('.', "").lowercase().takeIf { it.length in 2..5 } ?: "audio"
+        sheetName = name.substringBeforeLast('.').ifBlank { name }
+        val audio = java.io.File(act.cacheDir, "picked.$ext")
+        val pcm = java.io.File(act.cacheDir, "picked_pcm.raw")
+        analyzing = true
+        progressPanel.visibility = View.VISIBLE
+        progressBar.progress = 0
+        progressText.text = "טוען את השיר…"
+        val other = allowOtherScales()
+        val eng = engine()
+        Thread {
+            var err: String? = null
+            val a = try {
+                act.contentResolver.openInputStream(uri)?.use { input -> audio.outputStream().use { input.copyTo(it) } }
+                    ?: throw IllegalStateException("open")
+                val dec = TakeDecoder.decode(audio, pcm) { p -> ui.post { progressBar.progress = (p * 40).toInt(); progressText.text = "מפענח את הקובץ… ${(p * 100).toInt()}%" } }
+                if (pcm.length() / 2 > dec.rate.toLong() * 20 * 60) { err = "השיר ארוך מ-20 דקות"; null }
+                else Engines.analyze(eng, dec.file, 0, dec.rate, other) { p ->
+                    ui.post { progressBar.progress = 40 + (p * 60).toInt(); progressText.text = "מנתח את השיר… ${(p * 100).toInt()}%" }
+                }
+            } catch (e: Exception) { err = "לא הצלחתי לקרוא את הקובץ"; null }
+            pcm.delete()
+            ui.post {
+                analyzing = false
+                progressPanel.visibility = View.GONE
+                if (a == null || a.chords.isEmpty()) {
+                    audio.delete()
+                    Toast.makeText(act, err ?: "לא נמצאו אקורדים בשיר", Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                hasAudio = true
+                show(a)
+                preparePlayer(audio)
             }
         }.start()
     }
@@ -444,6 +511,7 @@ class RecordPage(
     private fun deleteAudio(userAsked: Boolean) {
         stopPlayer()
         SongRecorder.deleteTemp(act)
+        for (f in pickedFiles()) f.delete()
         hasAudio = false
         if (userAsked) {
             Toast.makeText(act, "ההקלטה נמחקה" + if (savedSheet != null) ". דף האקורדים נשאר שמור." else "", Toast.LENGTH_SHORT).show()
@@ -560,6 +628,11 @@ class RecordPage(
 
     /** Forwarded from the activity. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == REQ_PICK) {
+            val u = data?.data
+            if (resultCode == Activity.RESULT_OK && u != null) songPicked(u)
+            return true
+        }
         if (requestCode != REQ_BACKUP && requestCode != REQ_RESTORE) return false
         val uri: Uri = data?.data ?: return true
         if (resultCode != Activity.RESULT_OK) return true
@@ -595,6 +668,7 @@ class RecordPage(
     companion object {
         const val REQ_BACKUP = 41
         const val REQ_RESTORE = 42
+        const val REQ_PICK = 43
     }
 
     private fun openSheet(s: SheetStore.Sheet) {
